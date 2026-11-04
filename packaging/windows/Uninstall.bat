@@ -37,7 +37,6 @@ set "H=%TEMP%\jobprofile-uninstall.cmd"
 if /i "%DELDATA%"=="Y" goto del_all
 >> "%H%" echo rd /s /q "%INSTALL%\python"
 >> "%H%" echo rd /s /q "%INSTALL%\jpms"
->> "%H%" echo rd /s /q "%INSTALL%\seed"
 >> "%H%" echo rd /s /q "%INSTALL%\logs"
 >> "%H%" echo del /q "%INSTALL%\*.bat" "%INSTALL%\*.vbs" "%INSTALL%\*.ps1" "%INSTALL%\*.ico" "%INSTALL%\*.txt"
 goto del_helper

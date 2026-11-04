@@ -16,7 +16,7 @@ behavioral values — but becomes structured, versioned, searchable data with a 
 approval workflow and AI assistance.
 
 At go-live the system already contains the organization's entire current library:
-1,446 profiles across 30 divisions, ~1,240 distinct competencies with required levels,
+the profiles of your organization, ~1,240 distinct competencies with required levels,
 15,500 responsibility statements, and auto-derived career ladders within job families.
 
 **Business outcomes**

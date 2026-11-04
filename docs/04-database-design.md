@@ -3,7 +3,7 @@
 Normalized around the **job profile as master record**. Long template sections are kept
 verbatim (fidelity to the official document) *and* parsed into structured child rows
 (analytics/AI) — the same duality the organization already practices between Word
-profiles and the master workbook, now governed in one place.
+profiles and the flattened Excel register, now governed in one place.
 
 ## ER diagram
 
@@ -108,10 +108,10 @@ erDiagram
   export), making versions self-contained and restorable without schema archaeology.
 - **WorkflowEvent** is append-only; the profile's `status` is the current state, the
   events are the proof.
-- **source_file** is the import idempotency key: re-importing the master workbook
-  updates matching profiles in place.
-- **Employee / Position** are integration surfaces: JPMS does not own people data, it
-  links to it so "find internal successors / who holds this role" queries work when the
+- **source_file** is the import idempotency key: re-importing the same workbook
+  updates matching profiles in place (fallback keys: job code, then title + location).
+- **Employee / Position / OrgUnit** are integration surfaces: JPMS links to people data (CSV/Excel
+  import today, HRIS sync later) so "find internal successors / who holds this role" queries work when the
   HRIS sync is connected.
 
 ## Indexing
@@ -119,3 +119,13 @@ erDiagram
 Foreign keys, `job_profiles.job_title`, `job_code`, `status` and audit timestamps are
 indexed. For PostgreSQL production add a `tsvector` GIN index over the text sections
 (or route search to OpenSearch) beyond ~10k profiles.
+
+## Added in this release
+
+`users` (roles, PBKDF2 hash, active flag, optional employee link), `api_keys` (hashed),
+`settings` (key → JSON: workflow, evaluation scale, branding, signing secret),
+`custom_field_defs` (+ values stored on the profile), `profile_translations`,
+`change_requests`, `succession_entries`, `webhooks`, `org_units` (tree),
+`employee_skills` / `position` extensions, `career_paths.auto`, `job_profiles.is_template`,
+`job_profiles.evaluation`. The schema migrates additively on start (`database.migrate()`):
+missing tables and columns are created, nothing is dropped.

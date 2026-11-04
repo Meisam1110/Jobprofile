@@ -15,8 +15,8 @@ python packaging/build_windows_bundle.py
 ```
 
 This creates `dist-windows/JobProfile-Windows-Setup.zip` (~36 MB): embeddable Python 3.11
-for Windows with every dependency pre-extracted, the built frontend, the backend and a
-database already loaded with the master workbook. Nothing needs to be installed on the
+for Windows with every dependency pre-extracted, the built frontend, the backend and an
+empty database is created on first start (the installer contains **no data**). Nothing needs to be installed on the
 target PC and no internet is required there.
 
 Install: unzip -> double-click `Install.bat` -> choose
@@ -24,12 +24,12 @@ Install: unzip -> double-click `Install.bat` -> choose
 | Mode | For | What it sets up |
 |---|---|---|
 | Personal | one user | `%LOCALAPPDATA%\JobProfile`; Desktop + Start menu icon; server auto-starts at sign-in (Startup folder); listens on 127.0.0.1 only |
-| Server | shared team | `%ProgramData%\JobProfile` (asks for admin); Scheduled Task starts the server at boot as SYSTEM; Windows Firewall rule for TCP 8000 (Private/Domain profiles); listens on 0.0.0.0; random passwords for admin/hr/manager written to `config.bat` |
+| Server | shared team | `%ProgramData%\JobProfile` (asks for admin); Scheduled Task starts the server at boot as SYSTEM; Windows Firewall rule for TCP 8000 (Private/Domain profiles); listens on 0.0.0.0; no accounts are created — the first visitor sets up the administrator |
 
 Both modes register in Settings > Apps and keep `userdata\jobprofile.db` and `config.bat` across
-upgrades. Server-mode passwords travel over plain HTTP — use on a trusted network or behind
-an HTTPS reverse proxy. Per-role passwords are the `JPMS_PASSWORD_{ADMIN,HR,MANAGER,EMPLOYEE}`
-environment variables (default `demo`).
+upgrades. Passwords travel over plain HTTP in server mode — use on a trusted network or behind an
+HTTPS reverse proxy. **After installing, open the page and create the administrator account
+immediately** (the first visitor gets it), then add users in Administration → Users.
 
 ## Local / demo install
 
@@ -42,9 +42,6 @@ python -m venv .venv && source .venv/bin/activate     # recommended
 pip install -r requirements.txt
 cd ..
 
-# Seed the database from the master workbook (~30 s, idempotent)
-python scripts/import_excel.py
-
 # Frontend
 cd frontend
 npm install
@@ -56,8 +53,10 @@ cd backend
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open http://localhost:8000 — sign in as `hr` / `demo` (also `admin`, `manager`,
-`employee`). API reference: http://localhost:8000/docs.
+Open http://localhost:8000 — the first visit asks you to create the administrator
+(there are no default accounts and no data). Then load your profiles from
+**Import / Export**, or from the command line: `python scripts/import_excel.py my.xlsx`.
+API reference: http://localhost:8000/docs.
 
 ### Frontend development mode
 `cd frontend && npm run dev` → http://localhost:5173 with hot reload
@@ -68,10 +67,15 @@ Open http://localhost:8000 — sign in as `hr` / `demo` (also `admin`, `manager`
 | Variable | Default | Purpose |
 |---|---|---|
 | `JPMS_DATABASE_URL` | `sqlite:///backend/jobprofile.db` | e.g. `postgresql+psycopg2://user:pass@host/jpms` |
-| `JPMS_AUTH_SECRET` | change-me | HMAC secret for demo tokens — set in prod or replace with SSO |
-| `JPMS_ANTHROPIC_API_KEY` | (empty) | Enables generative AI (drafting, rewriting, translation, chat) |
-| `JPMS_ANTHROPIC_MODEL` | `claude-sonnet-5` | Model for AI tasks |
-| `JPMS_CORS_ORIGINS` | `["*"]` | Restrict in production |
+| `JPMS_AUTH_SECRET` | generated, stored in the DB | token-signing secret; set it explicitly when running several instances |
+| `JPMS_TOKEN_HOURS` | `12` | session lifetime |
+| `JPMS_ANTHROPIC_API_KEY` / `JPMS_ANTHROPIC_MODEL` | empty / `claude-sonnet-5-5` | optional generative AI |
+| `JPMS_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_FROM`, `_TLS` | empty | e-mail notifications (in-app inbox works without) |
+| `JPMS_OIDC_ISSUER`, `_AUDIENCE`, `_ROLE_CLAIM`, `_ROLE_MAP` | empty | Microsoft Entra ID / OIDC bearer-token sign-in |
+| `JPMS_PUBLIC_URL` | empty | base URL for links in e-mails/webhooks, e.g. `http://hr-server:8000` |
+| `JPMS_SCAN_INTERVAL_HOURS` | `24` | background review-due scan |
+| `JPMS_MAX_UPLOAD_MB` | `50` | import/restore upload limit |
+| `JPMS_CORS_ORIGINS` | `["*"]` | restrict in production (auth uses headers, not cookies) |
 
 ## Production deployment
 
@@ -79,13 +83,13 @@ Open http://localhost:8000 — sign in as `hr` / `demo` (also `admin`, `manager`
 # PostgreSQL
 export JPMS_DATABASE_URL=postgresql+psycopg2://jpms:***@db:5432/jpms
 pip install psycopg2-binary
-python scripts/import_excel.py                     # one-time seed
 gunicorn -k uvicorn.workers.UvicornWorker -w 4 -b 0.0.0.0:8000 app.main:app
 ```
 
 - Put the app behind a reverse proxy (nginx/Traefik) with TLS.
-- Schedule `POST /api/admin/review-scan` (cron/Task Scheduler) for review-due alerts.
-- Backups: `pg_dump` nightly; SQLite demos: `sqlite3 jobprofile.db ".backup ..."`.
+- The review-due scan runs automatically in the background (`JPMS_SCAN_INTERVAL_HOURS`); `POST /api/admin/review-scan` runs it on demand.
+- Backups: `pg_dump` nightly; on SQLite use Administration → Data → Back up database (restore from the same page).
+- Upgrades: just deploy the new version — the schema is migrated additively on start.
 - SSO/Entra ID swap: see `docs/06-workflow-and-security.md`.
 
 ### Docker (optional pattern)
@@ -102,7 +106,6 @@ WORKDIR /app
 COPY backend/requirements.txt backend/
 RUN pip install -r backend/requirements.txt
 COPY backend backend
-COPY data data
 COPY scripts scripts
 COPY --from=ui /app/frontend/dist frontend/dist
 WORKDIR /app/backend
@@ -112,10 +115,10 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 ## Verification
 
 ```bash
-cd backend && python -m pytest tests/ -q     # 5 API tests: auth/RBAC, lifecycle,
-                                             # workflow, exports, search, AI, dashboard
+cd backend && python -m pytest tests/ -q     # 70+ API tests: auth, RBAC, lifecycle, workflow,
+                                             # versions, import/export, org, SSO, migration
 curl -s localhost:8000/api/health            # {"status":"ok"}
-curl -s "localhost:8000/api/analytics/dashboard" | head -c 200
+curl -s localhost:8000/api/auth/status      # {"initialized":false,...} on a fresh install
 ```
 
 ## Troubleshooting
@@ -124,5 +127,6 @@ curl -s "localhost:8000/api/analytics/dashboard" | head -c 200
 |---|---|
 | `ModuleNotFoundError: _cffi_backend` (fpdf/cryptography) | `pip install --upgrade cffi cryptography` |
 | Frontend 404 at `/` | Build the frontend (`npm run build`) or use dev mode on :5173 |
-| Import finds no sheet | Workbook must contain `Job_Profile_Data` (header row 8) — use the template from `/api/import/template` |
+| Import says a column is missing | Headers are matched by name (title is required) — download the blank template from Import / Export |
+| Forgot the admin password | Stop the server, then set a new one with `python -c "from app.database import SessionLocal; from app import models, security; db=SessionLocal(); u=db.query(models.User).filter_by(username='YOUR_NAME').one(); u.password_hash=security.hash_password('NewPassw0rd!'); db.commit()"` run from `backend/` |
 | AI returns `provider: heuristic` | Expected without `JPMS_ANTHROPIC_API_KEY`; corpus mode is fully functional |

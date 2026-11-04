@@ -1,73 +1,74 @@
 # User Guide
 
-Sign in at the app URL. Demo roles: **hr**, **manager**, **employee**, **admin**
-(password `demo`). Your role decides what you can do — the UI hides what you can't.
+## First start (administrator)
+The system contains **no data and no accounts**. Open the app; the first visitor is asked to
+create the administrator (username, full name, password of at least 8 characters that is not a common one). Then follow the checklist on the empty dashboard:
 
-## Finding a profile
-- **Global search** (top bar, any page): type 2+ letters of a title → jump straight to
-  a profile.
-- **Job Profiles**: filter by keyword, division, level (1–5, 2H/3H) and workflow
-  status; click any row. Column "v" is the revision count.
-- **Deep search**: keyword search also matches mission, context, responsibilities,
-  education, experience and competency names — searching "microwave" finds
-  transmission roles even if the word isn't in the title. Natural-language queries get
-  semantic matches labeled with their provenance.
+1. **Load profiles** — Import / Export → upload an Excel/CSV workbook, or a single Word/PDF
+   job description. Headers are matched by name (title is the only required column), so
+   most existing files work as they are. Re-uploading the same file updates, never duplicates.
+2. **…or write the first profile** — Job Profiles → New profile.
+3. **Add people and positions** — Organization → People / Positions → Import CSV / Excel
+   (skills as `Python:4; SQL:3`). This enables skill-gap analysis, succession and vacancies.
+4. **Invite the team** — Administration → Users: employee, manager, HR, administrator.
+   Set the approval stages under Administration → Workflow.
 
-## Reading a profile
-Tabs mirror the official template:
-- **Overview** — Mission, Context, Collaboration (direct/matrix reports, key
-  customers/suppliers), Authorities, Working Condition, Performance Standards, Signoff.
-- **Responsibilities** — numbered, with % of time and deliverables when defined.
-- **Competencies** — technical table with knowledge type and level dots
-  (Basic → Expert), Live Y'ello behavioral chips, skills matrix.
-- **Qualifications** — education / experience / trainings, plus KPIs.
-- **Career Path** — feeder roles ← current → next roles, with readiness; click any
-  card to open that profile.
-- **Workflow** — current state, allowed actions, version history, full activity trail.
-- **AI Assistant** — one-click executive summary, competency recommendations, missing
-  skills, grade estimate, benchmark; free chat ("What career path follows this
-  role?"); similar-profiles panel.
+Roles: **employee** reads and self-services; **manager** reviews/approves early stages;
+**HR** authors, imports, manages org data and taxonomy; **admin** configures everything.
+The UI hides what your role cannot do and the server enforces it.
 
-**Downloads**: PDF / Word / JSON buttons in the header. Word output follows the
-official template layout including the signoff grid.
+## Finding profiles
+- **Search box** (top bar): autocomplete by title, code or competency. Natural language works:
+  *"published level 3 network"*, *"overdue finance"*.
+- **Job Profiles**: filters (status, grade, division, family, tags, overdue), sort, saved
+  templates, and bulk actions on selected rows (submit, archive, tag, export).
 
-## Creating & editing (HR)
-- **New from scratch**: Job Profiles → *+ New job profile*. Type the title, press
-  **✨ AI draft from title** — the system pre-fills mission, context,
-  responsibilities, competencies and requirements from the most similar existing
-  Irancell roles (or Claude, when configured). Adjust, add a change note, Save.
-- **New from template**: open a similar profile → **Use as template** → edit the copy.
-- **Editing** always records a new version with your change note; nothing is lost.
+## Writing a profile
+The editor follows the template sections with a side index and a live **readiness** score.
+Add responsibilities, KPIs, competencies (with required level), skills, qualifications,
+relationships/authority, learning items, working conditions and any **custom fields** your
+admin defined. The editor warns about duplicate titles. Every save creates a version with
+your change note. **✨ Suggest** buttons use AI (offline *corpus mode* works without a key).
+Editing a published or in-review profile returns it to Draft so changes are re-approved.
 
 ## Approval workflow
-1. Author submits (Draft → Under Review).
-2. Reviewers **Approve** through the chain: HR → Business → Organization Design →
-   Compensation → Executive Approval (managers can approve early stages; HR publishes).
-3. Any reviewer can **Reject to Draft** or **Request changes** with a comment.
-4. **Publish** stamps the approval date and schedules the next review (+2 years).
-5. Add a comment or signature note on any action — everything lands in the activity
-   trail. The bell icon shows workflow items waiting on you.
+Draft → enabled stages → Published. By default all six stages are on (Under Review, HR Review, Business Review, Organization Design Review, Compensation Review, Executive Approval); admins can switch stages off and set the minimum role per stage.
+- Submit is blocked until the **quality gate** passes (required sections complete).
+- Approvers *approve* or *return for changes* with a comment; **Approvals** lists your queue.
+- The final approval is a **digital signature**: re-enter your password; the signature stores
+  the user, time and a SHA-256 hash of the exact content approved.
+- Publishing sets the next review date (review cycle is configurable). Overdue profiles show
+  on the dashboard and trigger notifications (in-app, optional e-mail and webhooks).
 
-## Comparing roles
-**Compare** (sidebar), or the Compare button on a profile: pick two roles; identical
-fields are hidden by default so differences pop — grade, sections (amber rows),
-competencies unique to each side, shared competencies with level differences, and
-responsibilities side by side. Useful for grading reviews, merge decisions on
-duplicates, and promotion readiness talks.
+## History, comparison, translations
+- **History** tab: all versions, a field-level diff between any two, one-click restore.
+- **Compare**: two or three profiles side by side with overlap/differences highlighted.
+- **Translations** tab: add a language manually or with AI; exports can use it.
+- **Evaluation** tab: score the job factors (1–5); the weighted score suggests a grade.
 
-## AI Assistant (standalone)
-For work not tied to a stored profile: generate a complete profile from a title,
-convert a pasted JD into the Irancell structure, estimate a grade with evidence,
-recommend KPIs/qualifications, improve writing, translate. The result badge tells you
-whether the answer came from the generative provider or corpus mining.
+## Organization, succession, talent
+- **Org chart** shows units, headcount and vacancies; **People** and **Positions** are
+  searchable lists. Click a person to see their **skill gap** against their role.
+- On a profile: **Succession** (named successors, readiness) and **Matches** (best-fit
+  employees by skills) tabs.
+- **My Career** (everyone): your role, rate your own skills, see the gap, set an
+  aspiration, view next-role options, and **suggest a change** to your profile.
 
-## Import / Export (HR)
-- **Import master workbook** — refreshes all profiles from the bundled master file;
-  safe to repeat (updates, never duplicates).
-- **Bulk upload** — download the blank template, fill rows, upload; the result banner
-  shows created/updated/skipped counts.
-- **Export all to Excel** — full library or filtered (e.g. Published only).
+## Reports & analytics
+Dashboard (health, grade/division/status charts, competencies, coverage KPIs), family ×
+grade heat map, duplicate finder, and Reports → 11 Excel reports plus an executive
+PowerPoint.
 
-## Administration (admin)
-Duplicate scan (merge candidates with similarity %), review housekeeping scan
-(review-due & expired notifications), audit log of every change, backup guidance.
+## Import / Export
+Import Excel/CSV/Word, download a blank template; export one profile as **Word**, **PDF**
+(Unicode and right-to-left text such as Persian are supported), **PowerPoint** or **JSON**;
+export the whole library or a filtered set as Excel/CSV/JSON.
+
+## Administration
+Users & roles · API keys (read-only by default) · Taxonomy (grades, families, competencies
+with merge, skills) · Custom fields · Workflow & evaluation scale · Integrations (webhooks,
+Teams-compatible) · **Data** (back up, restore, **Remove all data**) · Audit log of every
+change · Organization name shown on sign-in and sidebar.
+
+**Remove all data** deletes every profile, person, position, org unit, notification and the
+audit log after you type `DELETE ALL DATA`. Accounts and settings are kept. Back up first.

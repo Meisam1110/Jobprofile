@@ -1,93 +1,98 @@
-# Irancell Enterprise Job Profile Management System (JPMS)
+# Enterprise Job Profile Management System (JPMS)
 
-The **single source of truth** for every job profile at MTN Irancell — job architecture,
-competencies, approval workflow, analytics, comparison and AI assistance, built directly
-on the organization's own data:
+The **single source of truth** for job profiles — job architecture, competencies, a
+configurable approval workflow with digital signatures, org-chart integration, talent
+matching, analytics, comparison, reporting and AI assistance.
 
-- **`data/job_profiles_master.xlsm`** — the master workbook (1,446 job profiles) that seeds the system
-- **`data/job_profile_template.docx`** — the official Irancell job profile template whose
-  sections (Mission, Context, Roles & Responsibilities, Collaboration, Authorities,
-  Education, Experience, Technical/Behavioral Competencies, Trainings, General Working
-  Condition, Performance Standards, Signoff) drive the data model, UI and exports
+> **The software ships completely empty.** There are no profiles, people, accounts or
+> company files in the repository or the installer. The first person to open it creates
+> the administrator account, then loads their own data (Excel / CSV / Word) from the UI.
+> *Administration → Data → Remove all data* empties it again at any time.
 
-## Windows installer (no prerequisites)
-
-An offline, double-click installer is built from this repo (bundles Python, all
-libraries, the built UI and a database pre-loaded with every profile):
-
-```bash
-python packaging/build_windows_bundle.py     # -> dist-windows/JobProfile-Windows-Setup.zip
-```
-
-On the Windows PC: unzip, run `Install.bat`, choose **Personal** (this PC only,
-Desktop icon, starts at sign-in) or **Server** (shared on your network, starts at
-boot, firewall rule, random passwords). See `packaging/windows/README.txt`.
+The layout of a profile follows the standard job-profile template: Mission, Context,
+Roles & Responsibilities, Collaboration, Authorities, Education, Experience,
+Technical/Behavioral Competencies, Trainings, General Working Condition, Performance
+Standards, Signoff — plus custom sections you define yourself.
 
 ## Quick start
 
 ```bash
 # 1. Backend (Python 3.11+)
-cd backend
-pip install -r requirements.txt
-cd ..
-python scripts/import_excel.py          # seed the DB from the master workbook (~30 s)
+cd backend && pip install -r requirements.txt && cd ..
 
 # 2. Frontend (Node 20+)
-cd frontend
-npm install
-npm run build                            # outputs frontend/dist, served by the API
-cd ..
+cd frontend && npm install && npm run build && cd ..
 
 # 3. Run
-cd backend
-uvicorn app.main:app --port 8000
-# App:      http://localhost:8000        (login: hr / demo — also admin, manager, employee)
+cd backend && uvicorn app.main:app --port 8000
+# App:      http://localhost:8000   -> first visit: create the administrator
 # API docs: http://localhost:8000/docs
 ```
 
-For frontend development with hot reload: `npm run dev` in `frontend/` (proxies `/api` to :8000).
+Windows: double-click `run-local.bat`, or build the offline installer (below).
+Frontend hot-reload: `npm run dev` in `frontend/` (proxies `/api` to :8000).
 
-**Optional AI provider:** set `JPMS_ANTHROPIC_API_KEY` to enable generative drafting,
-rewriting, translation and free-form chat via the Claude API. Without a key, every AI
-feature still works in *corpus mode* (recommendations mined from the imported profiles).
+## Windows installer (no prerequisites)
 
-## What's inside
+```bash
+python packaging/build_windows_bundle.py     # -> dist-windows/JobProfile-Windows-Setup.zip
+```
+
+On the Windows PC: unzip, run `Install.bat`, choose **Personal** (this PC only) or
+**Server** (shared on your network, starts at boot, firewall rule). Python and every
+library are bundled; no internet needed. See `packaging/windows/README.txt`.
+
+## Features
 
 | Area | Highlights |
 |---|---|
-| Repository | 1,446 imported profiles, filters, full-text + semantic search, autocomplete, duplicate detection, use-as-template, soft archive |
-| Job profile | All official template sections + KPIs, skills matrix, qualifications, career paths, versions |
-| Workflow | Draft → Under Review → HR → Business → Organization Design → Compensation → Executive Approval → Published → Archived, with comments, digital-signature notes, change requests, full audit trail |
-| Analytics | Executive dashboard: totals, by grade/division/family, competency distribution, outdated profiles, career-path coverage, family × grade heat map |
-| Compare | Field-by-field diff, competency overlap, responsibilities/KPIs/qualifications side-by-side |
-| AI assistant | Generate profile, convert JD, recommend competencies/KPIs/responsibilities/qualifications, estimate grade, career path, missing skills, benchmark, executive summary, translation, chat with a profile |
-| Import/Export | Master-workbook import (idempotent), bulk Excel upload + blank template, Word/PDF/JSON per profile (Word mirrors the official template), Excel bulk export |
-| Administration | Role-based access (employee < manager < hr < admin), audit log, review housekeeping, notifications |
+| Repository | Filters, full-text + natural-language search ("published level 3 network"), autocomplete, duplicate-title guard, saved templates, bulk actions (submit/archive/export/tag), soft archive |
+| Profile | All template sections + KPIs, skills matrix, qualifications, career paths, tags, custom sections and **custom fields** (admin-defined, typed, required/optional), translations (manual + AI), job evaluation score → suggested grade |
+| Quality | Completeness score and a **quality gate** before submission; review cycle with due/overdue tracking and automatic notifications |
+| Workflow | Draft → *configurable stages* (enable/disable, minimum role per stage) → Published. Return-for-changes with comments, **digital signature** (password re-entry + SHA-256 content hash), edit-after-publish returns to Draft, change requests from employees |
+| Versioning | Every save/transition snapshot, version list, field-level diff between any two versions, restore |
+| Org integration | Org-unit tree, employees (CSV/Excel import incl. skills), positions & vacancies, headcount per profile, succession planning, talent matching, skill-gap analysis |
+| Employee self-service | "My Career": own role, skill self-assessment, gap vs. role, aspiration, suggested next roles, request a change |
+| Analytics & reports | Executive dashboard, family × grade heat map, duplicate finder, 11 Excel reports + executive PowerPoint |
+| Compare | Field-by-field diff, competency overlap, side-by-side lists |
+| Import / Export | Excel/CSV bulk import (flexible headers, idempotent re-import), single Word document import, blank Excel template; Word / PDF (Unicode, RTL-aware, Persian verified) / PowerPoint / JSON per profile; Excel / CSV / JSON bulk export |
+| Notifications | In-app inbox, optional SMTP e-mail, webhooks (Microsoft Teams-compatible JSON) |
+| Security | First-run admin setup (no default accounts), PBKDF2 passwords, expiring signed tokens, login throttling, read-only **API keys**, optional **OIDC / Microsoft Entra ID** sign-in, audit log of every change |
+| Administration | Users & roles, taxonomy (grades, families, competencies with merge, skills), custom fields, workflow, evaluation scale, integrations, backup / restore, audit log, branding, **Remove all data** |
+| AI | Works offline in *corpus mode* (recommendations mined from your own profiles); set `JPMS_ANTHROPIC_API_KEY` for generative drafting, rewriting, JD conversion and translation |
+
+Roles: **employee < manager < HR < admin**. The UI hides what a role cannot do and the API enforces it.
+
+## Configuration (environment variables, prefix `JPMS_`)
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | default SQLite file; set a PostgreSQL URL for production |
+| `AUTH_SECRET` | token-signing secret (generated and persisted automatically if unset) |
+| `TOKEN_HOURS` | session lifetime (default 12) |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | optional generative AI |
+| `SMTP_HOST/PORT/USER/PASSWORD/FROM/TLS` | optional e-mail notifications |
+| `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_ROLE_CLAIM`, `OIDC_ROLE_MAP` | optional Entra ID / OIDC sign-in (accepts bearer tokens from the IdP; the IdP is the source of truth for role) |
+| `PUBLIC_URL` | base URL used in e-mail / webhook links |
+| `SCAN_INTERVAL_HOURS` | background review-due scan (default 24) |
+| `MAX_UPLOAD_MB` | upload limit (default 50) |
 
 ## Repository layout
 
 ```
-backend/    FastAPI app — models, routers, services (importer, AI, exporter, workflow), tests
+backend/    FastAPI app — models, routers, services, tests (pytest)
 frontend/   React 18 + TypeScript + Tailwind (Vite)
-data/       Master workbook + official template (the system's foundation)
-docs/       Full documentation set (architecture, ER diagram, API spec, guides, roadmap)
-scripts/    import_excel.py — CLI seed/refresh from the workbook
+packaging/  Offline Windows installer builder
+scripts/    import_excel.py — optional CLI bulk import of your own workbook
+docs/       Architecture, database, API, workflow & security, guides, roadmap
 ```
 
-## Documentation
+## Tests
 
-See [`docs/`](docs/): executive summary & vision, functional/non-functional requirements,
-system architecture, database design + ER diagram, API specification, AI architecture,
-workflow & security model, UI/UX & navigation, template mapping, installation & user
-guides, testing strategy and roadmap.
+```bash
+cd backend && python -m pytest tests/ -q
+```
 
-## Production notes
-
-- **Database**: defaults to SQLite for zero-setup demos; set `JPMS_DATABASE_URL` to a
-  PostgreSQL URL for production (SQLAlchemy models are dialect-neutral).
-- **Auth**: demo login is HMAC-token based; swap for SSO / Microsoft Entra ID per
-  `docs/06-workflow-and-security.md`.
-- **Search**: SQL + in-memory TF-IDF today; OpenSearch/Elasticsearch adapter path is
-  documented in the architecture doc for 10k+ profile scale.
-
-Run tests: `cd backend && python -m pytest tests/ -q`
+Upgrading from an earlier build: the database is migrated automatically on start.
+Old built-in demo accounts no longer exist — on an upgraded database that already has
+users, sign in with an existing account; on an empty one, create the administrator.

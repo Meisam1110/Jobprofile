@@ -2,49 +2,52 @@
 
 ## Testing strategy
 
-### Implemented (backend/tests/test_api.py — run `python -m pytest tests/ -q`)
-- **Auth & RBAC**: bad credentials rejected; employee blocked from HR endpoints.
-- **Profile lifecycle**: create with full child payload → grade/taxonomy resolution →
-  update bumps version → snapshot integrity.
-- **Workflow**: full chain Draft→…→Published; invalid transition returns 400.
-- **Exports**: JSON/Word/PDF return correct content types and non-empty bodies.
-- **Search**: created profiles are findable.
-- **Duplicate & compare**: template-clone flow, diff flags.
-- **AI**: heuristic provider responds for grade estimation and recommendations.
-- **Dashboard**: aggregate shape sanity.
+### Implemented — `backend/tests/` (`cd backend && python -m pytest tests/ -q`, 70+ tests)
+- **Auth**: first-run setup closes after use, throttling, password rules, tokens, API keys (read-only),
+  role matrix per endpoint.
+- **Profiles**: create/partial-update (no data loss), validation, duplicate-title guard, versions,
+  diff and restore, templates, bulk actions, translations, custom fields, evaluation.
+- **Workflow**: configurable stages, quality gate, rejection, signature with content hash,
+  edit-after-publish returns to Draft, change requests, notifications.
+- **Import/export**: flexible headers, junk rows, Excel serial dates, idempotent re-import, per-row
+  errors, employees/positions import, Word import; Word/PDF/PPTX/JSON/Excel exports (incl. Persian PDF).
+- **Org & talent**: unit tree, headcount/vacancies, succession, matching, skill gaps, self-service.
+- **Admin**: taxonomy CRUD + competency merge, backup/restore, reset-data confirmation phrase, audit.
+- **SSO & migration**: OIDC token validation with locally generated RSA keys (valid, expired,
+  wrong audience/issuer, role demotion) and migration of a database created by the previous version.
 
-### Verified manually in this build
-- Real-data import: 1,446 profiles / 25,667 competency links parsed from the master
-  workbook; spot-checked titles, grades, collaboration parsing, competency triples.
-- UI walkthrough via headless Chromium: login, dashboard charts with real
-  aggregates, repository filters, profile tabs, AI panel, exports.
+### Browser E2E (Playwright, headless Chromium)
+A 27-step walkthrough on an empty database: first-run setup, onboarding, Excel import with
+junk rows, re-import, dashboard, natural-language search, editor, full approval chain with
+signature, history diff, exports, compare, org import, skill gap, succession, reports,
+role limits for employee/HR, notifications and *Remove all data*. All 27 steps pass with no
+server errors. (The script lives outside the repository.)
 
-### Recommended additions before enterprise rollout
-1. **Frontend tests**: Playwright E2E on the golden paths (login→search→profile→
-   export; HR create→workflow→publish); component tests for editors.
-2. **Import property tests**: fuzz the workbook parser (merged cells, RTL text,
-   missing columns) — it must skip, never corrupt.
-3. **Load tests**: k6/locust at 10k profiles, 100 concurrent users; assert list
-   < 500 ms, search < 1 s.
-4. **Security**: dependency audit in CI, authz matrix tests per endpoint × role,
-   upload handling (size caps, content-type).
-5. **AI evaluation set**: ~50 curated title→expected-grade/competency cases; score
-   provider changes against it.
+### Not yet verified — please test in your environment
+- **Windows installer**: built and its payload verified on Linux with pinned Windows wheels
+  extracted, but not executed on a real Windows machine.
+- **SSO against a real Entra ID tenant** (only local keys were used).
+- **SMTP delivery and Teams webhooks** against live endpoints.
+- **PostgreSQL** (models are dialect-neutral; backup/restore endpoints are SQLite-only).
+- **Load**: ~1,500 profiles verified; 10k profiles / 100 users not load-tested.
+
+### Recommended before enterprise rollout
+1. CI pipeline running pytest + frontend build + the Playwright walkthrough.
+2. Load tests (k6/locust) at 10k profiles, 100 concurrent users.
+3. Dependency audit and a penetration test of the authentication paths.
+4. An AI evaluation set (~50 title → expected grade/competency cases) to score provider changes.
 
 ## Future roadmap
 
-**Phase 2 — Organization integration (next quarter)**
-- HRIS/ERP sync for org units, positions, employees → live vacancy and incumbent views
-- Entra ID SSO + AD group role mapping
-- Org-chart visualization from reporting lines; position-to-profile coverage report
-- Teams/Outlook notification connectors; PowerPoint export of profile summaries
+**Phase 2 — Live integrations**
+- Scheduled HRIS/ERP sync (today: CSV/Excel import of units, positions, employees)
+- Group-to-role provisioning (SCIM) on top of the built-in OIDC sign-in
+- Outlook calendar reminders for review dates
 
 **Phase 3 — Talent processes**
-- Succession: successor slates from career-path graph + employee skill matching
-  ("find internal successors" backed by real employee data)
 - Recruitment: requisition generation into the ATS from published profiles
 - Learning: push competency gaps to the LMS as learning-path assignments
-- Employee self-service portal: my profile vs target role gap view
+- Calibration workshops for job evaluation with multiple evaluators
 
 **Phase 4 — Intelligence at scale**
 - OpenSearch/Elasticsearch for search + embeddings (semantic search beyond TF-IDF)

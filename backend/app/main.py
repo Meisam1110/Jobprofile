@@ -1,40 +1,57 @@
-"""Irancell Enterprise Job Profile Management System — API entry point.
+"""Job Profile Management System — API entry point.
 
 Run:  uvicorn app.main:app --reload   (from backend/)
 Docs: http://localhost:8000/docs
 """
+from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pathlib import Path
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .config import settings
-from .database import Base, engine
-from .routers import ai, importexport, misc, profiles
+from .database import SessionLocal, migrate
+from .routers import admin, ai, auth, importexport, inbox, insights, org, profiles, reports, search
+from .security import get_secret
+from .services import reviews
+from .services.settingsvc import seed_reference_data
+from .services.similarity import INDEX
 
-Base.metadata.create_all(bind=engine)
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    migrate()
+    db = SessionLocal()
+    try:
+        seed_reference_data(db)  # grade scale only — the system starts with no profiles, people or accounts
+    finally:
+        db.close()
+    get_secret()
+    INDEX.dirty = True
+    reviews.start_scheduler()
+    yield
+
 
 app = FastAPI(
     title=settings.app_name,
-    version="1.0.0",
-    description=(
-        "Single source of truth for every job profile at MTN Irancell — "
-        "job architecture, competencies, workflow, analytics and AI assistance."
-    ),
+    version="2.0.0",
+    description="Single source of truth for job profiles: job architecture, competencies, workflow, analytics and AI assistance.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
-    allow_credentials=True,
+    allow_credentials=False,  # auth uses Authorization / X-API-Key headers, not cookies
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
-app.include_router(misc.router)
-app.include_router(profiles.router)
-app.include_router(ai.router)
-app.include_router(importexport.router)
+for module in (auth, profiles, search, insights, inbox, org, importexport, reports, admin, ai):
+    app.include_router(module.router)
 
 
 @app.get("/api/health")
@@ -42,7 +59,25 @@ def health():
     return {"status": "ok", "app": settings.app_name}
 
 
+class SPAStaticFiles(StaticFiles):
+    """Serves the built frontend; unknown non-API paths fall back to index.html so
+    deep links and page refreshes work with client-side routing."""
+
+    async def get_response(self, path: str, scope):
+        if path.startswith("api/"):
+            raise StarletteHTTPException(status_code=404)
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            return await super().get_response("index.html", scope)
+        if response.status_code == 404:
+            return await super().get_response("index.html", scope)
+        return response
+
+
 # Serve the built frontend when present (single-container deployment).
 _frontend_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if _frontend_dist.exists():
-    app.mount("/", StaticFiles(directory=_frontend_dist, html=True), name="frontend")
+    app.mount("/", SPAStaticFiles(directory=_frontend_dist, html=True), name="frontend")

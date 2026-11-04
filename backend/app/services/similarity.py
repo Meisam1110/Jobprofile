@@ -1,23 +1,23 @@
 """Profile similarity, duplicate detection and grade estimation.
 
-Pure-corpus techniques (token TF-IDF cosine over title + mission +
-competencies) so recommendations work with no external AI provider.
+Pure-corpus techniques (TF-IDF cosine over title + mission + responsibilities
++ competencies) so recommendations work with no external AI provider.
 """
 from __future__ import annotations
 
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .. import models
 
-_WORD = re.compile(r"[a-zA-Z][a-zA-Z&/+-]{1,}")
+_WORD = re.compile(r"[^\W\d_][\w&/+-]{1,}", re.UNICODE)
 STOPWORDS = {
-    "the", "and", "for", "with", "that", "this", "are", "all", "per", "etc",
-    "will", "them", "their", "from", "into", "such", "have", "has", "been",
-    "ensure", "provide", "support", "manage", "other", "related",
+    "the", "and", "for", "with", "that", "this", "are", "all", "per", "etc", "will", "them",
+    "their", "from", "into", "such", "have", "has", "been", "ensure", "provide", "support",
+    "manage", "other", "related",
 }
 
 
@@ -38,7 +38,7 @@ def profile_text(profile: models.JobProfile) -> str:
 
 
 class SimilarityIndex:
-    """In-memory TF-IDF index rebuilt lazily; invalidated on writes."""
+    """In-memory TF-IDF index, rebuilt lazily and invalidated on writes."""
 
     def __init__(self):
         self.vectors: dict[int, Counter] = {}
@@ -47,7 +47,12 @@ class SimilarityIndex:
         self.dirty = True
 
     def build(self, db: Session):
-        profiles = db.query(models.JobProfile).filter(models.JobProfile.is_active.is_(True)).all()
+        profiles = (
+            db.query(models.JobProfile)
+            .options(selectinload(models.JobProfile.profile_competencies).joinedload(models.ProfileCompetency.competency))
+            .filter(models.JobProfile.is_active.is_(True))
+            .all()
+        )
         docs = {p.id: Counter(tokens(profile_text(p))) for p in profiles}
         self.titles = {p.id: p.job_title for p in profiles}
         df: Counter = Counter()
@@ -59,7 +64,7 @@ class SimilarityIndex:
         self.dirty = False
 
     def ensure(self, db: Session):
-        if self.dirty or not self.vectors:
+        if self.dirty:
             self.build(db)
 
     def _weighted(self, counter: Counter) -> dict[str, float]:
@@ -77,11 +82,7 @@ class SimilarityIndex:
         query_vec = self.vectors.get(profile_id) if profile_id else Counter(tokens(text or ""))
         if not query_vec:
             return []
-        scores = [
-            (pid, self.cosine(query_vec, vec))
-            for pid, vec in self.vectors.items()
-            if pid != profile_id
-        ]
+        scores = [(pid, self.cosine(query_vec, vec)) for pid, vec in self.vectors.items() if pid != profile_id]
         scores.sort(key=lambda x: -x[1])
         return [(pid, round(score, 4)) for pid, score in scores[:top] if score > 0.05]
 
@@ -89,28 +90,58 @@ class SimilarityIndex:
 INDEX = SimilarityIndex()
 
 
-def find_duplicates(db: Session, threshold: float = 0.82, limit: int = 50):
-    """Pairs of highly similar active profiles (potential duplicates)."""
+def find_duplicates(db: Session, threshold: float = 0.82, limit: int = 100):
+    """Pairs of highly similar active profiles.
+
+    Candidate pairs must share a *rare* title word (one used by < 8 % of
+    profiles), which keeps the scan close to linear on large libraries.
+    """
     INDEX.ensure(db)
-    ids = list(INDEX.vectors.keys())
+    ids = list(INDEX.vectors)
+    if len(ids) < 2:
+        return []
+    title_tokens = {pid: set(tokens(INDEX.titles.get(pid, ""))) for pid in ids}
+    doc_freq = Counter(t for toks in title_tokens.values() for t in toks)
+    cutoff = max(8, int(0.08 * len(ids)))
+    buckets: dict[str, list[int]] = defaultdict(list)
+    for pid, toks in title_tokens.items():
+        for t in toks:
+            if doc_freq[t] <= cutoff:
+                buckets[t].append(pid)
+    seen: set[tuple[int, int]] = set()
     pairs = []
-    for i, a in enumerate(ids):
-        for b in ids[i + 1 :]:
-            # Cheap prefilter: titles share a token
-            ta, tb = set(tokens(INDEX.titles.get(a, ""))), set(tokens(INDEX.titles.get(b, "")))
-            if not ta & tb:
-                continue
-            score = INDEX.cosine(INDEX.vectors[a], INDEX.vectors[b])
-            if score >= threshold:
-                pairs.append({"a_id": a, "a_title": INDEX.titles[a], "b_id": b, "b_title": INDEX.titles[b], "score": round(score, 3)})
-                if len(pairs) >= limit:
-                    return pairs
+    for members in buckets.values():
+        for i, a in enumerate(members):
+            for b in members[i + 1:]:
+                key = (min(a, b), max(a, b))
+                if key in seen:
+                    continue
+                seen.add(key)
+                score = INDEX.cosine(INDEX.vectors[a], INDEX.vectors[b])
+                if score >= threshold:
+                    pairs.append({"a_id": key[0], "a_title": INDEX.titles[key[0]], "b_id": key[1], "b_title": INDEX.titles[key[1]], "score": round(score, 3)})
     pairs.sort(key=lambda x: -x["score"])
-    return pairs
+    return pairs[:limit]
+
+
+def check_title(db: Session, title: str, exclude_id: int | None = None) -> dict:
+    """Duplicate guard used when creating/renaming a profile."""
+    title_clean = " ".join(title.lower().split())
+    query = db.query(models.JobProfile.id, models.JobProfile.job_title, models.JobProfile.status, models.JobProfile.is_active)
+    exact = [
+        {"id": i, "job_title": t, "status": s}
+        for i, t, s, active in query.all()
+        if " ".join(t.lower().split()) == title_clean and i != exclude_id and active
+    ]
+    similar = []
+    for pid, score in INDEX.similar(db, text=f"{title} {title}", top=5):
+        if pid != exclude_id and score >= 0.6 and pid not in {e["id"] for e in exact}:
+            similar.append({"id": pid, "job_title": INDEX.titles.get(pid, ""), "similarity": score})
+    return {"exact": exact, "similar": similar}
 
 
 def estimate_grade(db: Session, job_title: str, text: str = "") -> dict:
-    """Estimate grade from the most similar existing profiles (k-NN vote)."""
+    """Estimate grade from the most similar existing graded profiles (k-NN vote)."""
     matches = INDEX.similar(db, text=f"{job_title} {job_title} {text}", top=12)
     votes: Counter = Counter()
     evidence = []
@@ -121,7 +152,6 @@ def estimate_grade(db: Session, job_title: str, text: str = "") -> dict:
             if len(evidence) < 5:
                 evidence.append({"id": pid, "title": profile.job_title, "grade": profile.grade.code, "similarity": score})
     if not votes:
-        return {"grade": None, "confidence": 0, "evidence": []}
+        return {"grade": None, "confidence": 0, "evidence": [], "note": "No comparable graded profiles yet."}
     grade, weight = votes.most_common(1)[0]
-    total = sum(votes.values())
-    return {"grade": grade, "confidence": round(weight / total, 2), "evidence": evidence}
+    return {"grade": grade, "confidence": round(weight / sum(votes.values()), 2), "evidence": evidence}

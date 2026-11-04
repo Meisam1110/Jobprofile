@@ -1,19 +1,14 @@
-"""Normalized data model for the Job Profile master record.
+"""Normalized data model — the job profile is the master record.
 
-Entity map (see docs/09-database-design.md for the ER diagram):
-  OrgUnit ─┬─ JobProfile ─┬─ Responsibility
-  RoleFamily┤             ├─ ProfileKPI
-  JobFamily ┤             ├─ ProfileCompetency ── Competency
-  Grade ────┘             ├─ ProfileSkill ─────── Skill
-                          ├─ Qualification
-                          ├─ CareerPath (from/to)
-                          ├─ ProfileVersion
-                          ├─ WorkflowEvent
-                          ├─ Attachment
-                          └─ AuditLog / Notification
-  Employee / Position link profiles into the wider org.
+  OrgUnit ─┬─ JobProfile ─┬─ Responsibility / ProfileKPI / Qualification / LearningItem
+  RoleFamily┤             ├─ ProfileCompetency ── Competency
+  JobFamily ┤             ├─ ProfileSkill ─────── Skill
+  Grade ────┘             ├─ CareerPath (from/to) / SuccessionEntry ── Employee
+                          ├─ ProfileVersion / WorkflowEvent / ChangeRequest
+                          ├─ ProfileTranslation / Attachment
+  Employee ── Position ── OrgUnit      User / ApiKey / Setting / Webhook / AuditLog / Notification
 """
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON,
@@ -32,18 +27,19 @@ from .database import Base
 
 
 def utcnow() -> datetime:
-    return datetime.utcnow()
+    """Naive UTC timestamp (the schema stores naive UTC everywhere)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 # ---------------------------------------------------------------- taxonomy
 class OrgUnit(Base):
-    """Division / department hierarchy (e.g. NWG -> Transmission Planning)."""
+    """Division / department / team hierarchy."""
 
     __tablename__ = "org_units"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255), index=True)
     code: Mapped[str] = mapped_column(String(32), index=True, default="")
-    unit_type: Mapped[str] = mapped_column(String(32), default="department")  # division|department|unit
+    unit_type: Mapped[str] = mapped_column(String(32), default="department")  # division|department|team
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("org_units.id"), nullable=True)
     parent = relationship("OrgUnit", remote_side=[id], backref="children")
     __table_args__ = (UniqueConstraint("name", "unit_type", name="uq_orgunit_name_type"),)
@@ -65,12 +61,12 @@ class JobFamily(Base):
 
 
 class Grade(Base):
-    """Irancell level structure: 1, 2, 2H, 3, 3H, 4, 5."""
+    """Level structure: 1, 2, 2H, 3, 3H, 4, 5 (editable by admins)."""
 
     __tablename__ = "grades"
     id: Mapped[int] = mapped_column(primary_key=True)
-    code: Mapped[str] = mapped_column(String(16), unique=True)  # e.g. "3H"
-    rank: Mapped[int] = mapped_column(Integer, default=0)  # sortable ordinal
+    code: Mapped[str] = mapped_column(String(16), unique=True)
+    rank: Mapped[int] = mapped_column(Integer, default=0)
     band: Mapped[str] = mapped_column(String(64), default="")
     description: Mapped[str] = mapped_column(Text, default="")
 
@@ -81,7 +77,6 @@ class Competency(Base):
     name: Mapped[str] = mapped_column(String(255), index=True)
     # Technical | Behavioral | Leadership | Digital | AI | Future
     comp_type: Mapped[str] = mapped_column(String(32), default="Technical", index=True)
-    # Irancell knowledge categories: General Business / Functional / Specialized Knowledge
     category: Mapped[str] = mapped_column(String(64), default="")
     description: Mapped[str] = mapped_column(Text, default="")
     __table_args__ = (UniqueConstraint("name", "comp_type", name="uq_comp_name_type"),)
@@ -99,17 +94,17 @@ class JobProfile(Base):
     __tablename__ = "job_profiles"
     id: Mapped[int] = mapped_column(primary_key=True)
 
-    # Module 2 — Job Information (Irancell template header block)
+    # Module 2 — Job Information
     job_title: Mapped[str] = mapped_column(String(255), index=True)
     job_code: Mapped[str] = mapped_column(String(64), default="", index=True)
     position_code: Mapped[str] = mapped_column(String(64), default="")
     sub_family: Mapped[str] = mapped_column(String(255), default="")
     band: Mapped[str] = mapped_column(String(64), default="")
     org_level: Mapped[str] = mapped_column(String(64), default="")
-    location: Mapped[str] = mapped_column(String(255), default="")  # "Location of the Job"
+    location: Mapped[str] = mapped_column(String(255), default="")
     employment_type: Mapped[str] = mapped_column(String(64), default="Full-time")
     reports_to: Mapped[str] = mapped_column(String(255), default="")
-    direct_reports: Mapped[int] = mapped_column(Integer, default=0)  # "Number of subordinates"
+    direct_reports: Mapped[int] = mapped_column(Integer, default=0)
     job_category: Mapped[str] = mapped_column(String(128), default="")
     flsa_status: Mapped[str] = mapped_column(String(64), default="")
     language: Mapped[str] = mapped_column(String(16), default="en")
@@ -120,39 +115,36 @@ class JobProfile(Base):
     division_id: Mapped[int | None] = mapped_column(ForeignKey("org_units.id"), nullable=True)
     department_id: Mapped[int | None] = mapped_column(ForeignKey("org_units.id"), nullable=True)
 
-    # Module 3 — Job Purpose (template: Mission / Context)
+    # Module 3 — Job Purpose
     mission: Mapped[str] = mapped_column(Text, default="")
     context: Mapped[str] = mapped_column(Text, default="")
     business_value: Mapped[str] = mapped_column(Text, default="")
     success_definition: Mapped[str] = mapped_column(Text, default="")
 
-    # Template long-text sections kept verbatim for fidelity
-    responsibilities_text: Mapped[str] = mapped_column(Text, default="")  # Roles & Responsibilities
-    collaboration_text: Mapped[str] = mapped_column(Text, default="")  # Collaboration
-    authorities_text: Mapped[str] = mapped_column(Text, default="")  # Authorities
-    education_text: Mapped[str] = mapped_column(Text, default="")  # Education
-    experience_text: Mapped[str] = mapped_column(Text, default="")  # Experience
-    trainings_text: Mapped[str] = mapped_column(Text, default="")  # Trainings
-    behavioral_text: Mapped[str] = mapped_column(Text, default="")  # Behavioral Competencies (verbatim)
-    working_conditions: Mapped[str] = mapped_column(Text, default="")  # General Working Condition
-    performance_standards: Mapped[str] = mapped_column(Text, default="")  # Performance Standards
+    # Template sections kept verbatim
+    responsibilities_text: Mapped[str] = mapped_column(Text, default="")
+    collaboration_text: Mapped[str] = mapped_column(Text, default="")
+    authorities_text: Mapped[str] = mapped_column(Text, default="")
+    education_text: Mapped[str] = mapped_column(Text, default="")
+    experience_text: Mapped[str] = mapped_column(Text, default="")
+    trainings_text: Mapped[str] = mapped_column(Text, default="")
+    behavioral_text: Mapped[str] = mapped_column(Text, default="")
+    working_conditions: Mapped[str] = mapped_column(Text, default="")
+    performance_standards: Mapped[str] = mapped_column(Text, default="")
 
-    # Module 9 — Organizational Relationships (parsed from Collaboration)
-    collaboration: Mapped[dict] = mapped_column(JSON, default=dict)
-    # Module 10 — Authority matrix rows [{area, authority, limit}]
-    authority_matrix: Mapped[list] = mapped_column(JSON, default=list)
-    # Module 12 — Success profile
-    success_profile: Mapped[dict] = mapped_column(JSON, default=dict)
-    # Module 14 — Work conditions structured {mode, travel, shift, hours, physical, environment}
-    work_conditions: Mapped[dict] = mapped_column(JSON, default=dict)
-    # Signoff block: {line_manager, functional_manager, oa, hod, chro, ceo_coo}
+    # Structured blocks
+    collaboration: Mapped[dict] = mapped_column(JSON, default=dict)  # Module 9
+    authority_matrix: Mapped[list] = mapped_column(JSON, default=list)  # Module 10 [{area, authority, limit}]
+    success_profile: Mapped[dict] = mapped_column(JSON, default=dict)  # Module 12
+    work_conditions: Mapped[dict] = mapped_column(JSON, default=dict)  # Module 14
     signoff: Mapped[dict] = mapped_column(JSON, default=dict)
-    # Dynamic metadata / custom fields
     custom_fields: Mapped[dict] = mapped_column(JSON, default=dict)
+    evaluation: Mapped[dict] = mapped_column(JSON, default=dict)  # job-evaluation factor scores
 
     # Lifecycle
     status: Mapped[str] = mapped_column(String(32), default="Draft", index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_template: Mapped[bool] = mapped_column(Boolean, default=False)
     version: Mapped[int] = mapped_column(Integer, default=1)
     document_version: Mapped[str] = mapped_column(String(32), default="1.0")
     approved_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -169,13 +161,16 @@ class JobProfile(Base):
     division = relationship("OrgUnit", foreign_keys=[division_id])
     department = relationship("OrgUnit", foreign_keys=[department_id])
 
-    responsibilities = relationship("Responsibility", back_populates="profile", cascade="all, delete-orphan")
+    responsibilities = relationship(
+        "Responsibility", back_populates="profile", cascade="all, delete-orphan", order_by="Responsibility.sort_order"
+    )
     kpis = relationship("ProfileKPI", back_populates="profile", cascade="all, delete-orphan")
     profile_competencies = relationship(
         "ProfileCompetency", back_populates="profile", cascade="all, delete-orphan"
     )
     profile_skills = relationship("ProfileSkill", back_populates="profile", cascade="all, delete-orphan")
     qualifications = relationship("Qualification", back_populates="profile", cascade="all, delete-orphan")
+    learning_items = relationship("LearningItem", back_populates="profile", cascade="all, delete-orphan")
     versions = relationship(
         "ProfileVersion", back_populates="profile", cascade="all, delete-orphan", order_by="ProfileVersion.version_no"
     )
@@ -183,6 +178,7 @@ class JobProfile(Base):
         "WorkflowEvent", back_populates="profile", cascade="all, delete-orphan", order_by="WorkflowEvent.created_at"
     )
     attachments = relationship("Attachment", back_populates="profile", cascade="all, delete-orphan")
+    translations = relationship("ProfileTranslation", back_populates="profile", cascade="all, delete-orphan")
 
 
 class Responsibility(Base):
@@ -193,7 +189,7 @@ class Responsibility(Base):
     profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
     text: Mapped[str] = mapped_column(Text)
     pct_time: Mapped[float | None] = mapped_column(Float, nullable=True)
-    frequency: Mapped[str] = mapped_column(String(32), default="")  # daily|weekly|monthly|adhoc
+    frequency: Mapped[str] = mapped_column(String(32), default="")  # daily|weekly|monthly|quarterly|adhoc
     key_tasks: Mapped[str] = mapped_column(Text, default="")
     deliverables: Mapped[str] = mapped_column(Text, default="")
     decision_authority: Mapped[str] = mapped_column(Text, default="")
@@ -223,9 +219,9 @@ class ProfileCompetency(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
     competency_id: Mapped[int] = mapped_column(ForeignKey("competencies.id"), index=True)
-    required_level: Mapped[str] = mapped_column(String(32), default="")  # Basic|Intermediate|Advance|Expert
+    required_level: Mapped[str] = mapped_column(String(32), default="")
     desired_level: Mapped[str] = mapped_column(String(32), default="")
-    importance: Mapped[str] = mapped_column(String(32), default="")  # Critical|High|Medium|Low
+    importance: Mapped[str] = mapped_column(String(32), default="")
     assessment_method: Mapped[str] = mapped_column(String(128), default="")
     profile = relationship("JobProfile", back_populates="profile_competencies")
     competency = relationship("Competency")
@@ -239,13 +235,13 @@ class ProfileSkill(Base):
     profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
     skill_id: Mapped[int] = mapped_column(ForeignKey("skills.id"), index=True)
     requirement: Mapped[str] = mapped_column(String(16), default="required")  # required|preferred|future
-    level: Mapped[int] = mapped_column(Integer, default=3)  # 1..5
+    level: Mapped[int] = mapped_column(Integer, default=3)
     profile = relationship("JobProfile", back_populates="profile_skills")
     skill = relationship("Skill")
 
 
 class Qualification(Base):
-    """Module 7 — education/experience/certifications/languages/etc."""
+    """Module 7."""
 
     __tablename__ = "qualifications"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -267,6 +263,7 @@ class CareerPath(Base):
     path_type: Mapped[str] = mapped_column(String(16), default="next")  # next|lateral
     promotion_criteria: Mapped[str] = mapped_column(Text, default="")
     readiness_level: Mapped[str] = mapped_column(String(64), default="")
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)  # derived by the importer, not curated
     from_profile = relationship("JobProfile", foreign_keys=[from_profile_id])
     to_profile = relationship("JobProfile", foreign_keys=[to_profile_id])
     __table_args__ = (UniqueConstraint("from_profile_id", "to_profile_id", "path_type", name="uq_career_edge"),)
@@ -282,7 +279,21 @@ class LearningItem(Base):
     item_type: Mapped[str] = mapped_column(String(32))
     title: Mapped[str] = mapped_column(String(255))
     description: Mapped[str] = mapped_column(Text, default="")
-    profile = relationship("JobProfile")
+    profile = relationship("JobProfile", back_populates="learning_items")
+
+
+class ProfileTranslation(Base):
+    """Multi-language profiles: translated text fields per language."""
+
+    __tablename__ = "profile_translations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
+    language: Mapped[str] = mapped_column(String(16))
+    fields: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_by: Mapped[str] = mapped_column(String(128), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    profile = relationship("JobProfile", back_populates="translations")
+    __table_args__ = (UniqueConstraint("profile_id", "language", name="uq_profile_language"),)
 
 
 class ProfileVersion(Base):
@@ -299,20 +310,38 @@ class ProfileVersion(Base):
 
 
 class WorkflowEvent(Base):
-    """Approval workflow trail: state transitions, comments, signatures."""
+    """Approval trail: transitions, comments, signatures."""
 
     __tablename__ = "workflow_events"
     id: Mapped[int] = mapped_column(primary_key=True)
     profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
-    event_type: Mapped[str] = mapped_column(String(32), default="transition")  # transition|comment|change_request|signature
+    event_type: Mapped[str] = mapped_column(String(32), default="transition")  # transition|comment|signature|edit
     from_state: Mapped[str] = mapped_column(String(32), default="")
     to_state: Mapped[str] = mapped_column(String(32), default="")
     actor: Mapped[str] = mapped_column(String(128), default="")
     actor_role: Mapped[str] = mapped_column(String(64), default="")
     comment: Mapped[str] = mapped_column(Text, default="")
-    signature: Mapped[str] = mapped_column(String(255), default="")  # digital signature hash
+    signature: Mapped[str] = mapped_column(String(255), default="")  # integrity hash of the signed content
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     profile = relationship("JobProfile", back_populates="workflow_events")
+
+
+class ChangeRequest(Base):
+    """Employee/manager suggestions for a profile, triaged by HR."""
+
+    __tablename__ = "change_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
+    requested_by: Mapped[str] = mapped_column(String(128))
+    section: Mapped[str] = mapped_column(String(64), default="")
+    proposed_text: Mapped[str] = mapped_column(Text, default="")
+    rationale: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open|accepted|rejected
+    resolution_note: Mapped[str] = mapped_column(Text, default="")
+    resolved_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    profile = relationship("JobProfile")
 
 
 class Attachment(Base):
@@ -334,20 +363,49 @@ class Employee(Base):
     employee_no: Mapped[str] = mapped_column(String(32), unique=True)
     full_name: Mapped[str] = mapped_column(String(255), index=True)
     email: Mapped[str] = mapped_column(String(255), default="")
-    profile_id: Mapped[int | None] = mapped_column(ForeignKey("job_profiles.id"), nullable=True)
+    job_title: Mapped[str] = mapped_column(String(255), default="")
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    hire_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    org_unit_id: Mapped[int | None] = mapped_column(ForeignKey("org_units.id"), nullable=True)
+    profile_id: Mapped[int | None] = mapped_column(ForeignKey("job_profiles.id"), nullable=True, index=True)
+    aspiration_profile_id: Mapped[int | None] = mapped_column(ForeignKey("job_profiles.id"), nullable=True)
     manager_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
-    skills: Mapped[list] = mapped_column(JSON, default=list)  # [{name, level}]
-    profile = relationship("JobProfile")
+    skills: Mapped[list] = mapped_column(JSON, default=list)  # [{name, level 1-5}]
+    org_unit = relationship("OrgUnit")
+    profile = relationship("JobProfile", foreign_keys=[profile_id])
+    aspiration_profile = relationship("JobProfile", foreign_keys=[aspiration_profile_id])
+    manager = relationship("Employee", remote_side=[id])
 
 
 class Position(Base):
     __tablename__ = "positions"
     id: Mapped[int] = mapped_column(primary_key=True)
     position_code: Mapped[str] = mapped_column(String(64), unique=True)
-    profile_id: Mapped[int | None] = mapped_column(ForeignKey("job_profiles.id"), nullable=True)
+    title: Mapped[str] = mapped_column(String(255), default="")
+    profile_id: Mapped[int | None] = mapped_column(ForeignKey("job_profiles.id"), nullable=True, index=True)
     org_unit_id: Mapped[int | None] = mapped_column(ForeignKey("org_units.id"), nullable=True)
     incumbent_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
     is_vacant: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(16), default="approved")  # approved|planned|frozen
+    profile = relationship("JobProfile")
+    org_unit = relationship("OrgUnit")
+    incumbent = relationship("Employee")
+
+
+class SuccessionEntry(Base):
+    """Succession planning: who could take over a role, and when."""
+
+    __tablename__ = "succession_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
+    readiness: Mapped[str] = mapped_column(String(32), default="1-2 years")  # Ready now|1-2 years|3+ years
+    notes: Mapped[str] = mapped_column(Text, default="")
+    added_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    profile = relationship("JobProfile")
+    employee = relationship("Employee")
+    __table_args__ = (UniqueConstraint("profile_id", "employee_id", name="uq_succession"),)
 
 
 # ------------------------------------------------------------------ system
@@ -356,8 +414,65 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(128), unique=True)
     full_name: Mapped[str] = mapped_column(String(255), default="")
-    role: Mapped[str] = mapped_column(String(32), default="employee")  # admin|hr|manager|employee
+    email: Mapped[str] = mapped_column(String(255), default="")
+    role: Mapped[str] = mapped_column(String(32), default="employee")  # employee|manager|hr|admin
     password_hash: Mapped[str] = mapped_column(String(255), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_login: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    employee = relationship("Employee")
+
+
+class ApiKey(Base):
+    """Integration keys (HRIS, ATS, LMS, Power BI...) — only a hash is stored."""
+
+    __tablename__ = "api_keys"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    prefix: Mapped[str] = mapped_column(String(16))
+    key_hash: Mapped[str] = mapped_column(String(128), unique=True)
+    role: Mapped[str] = mapped_column(String(32), default="employee")  # employee = read-only
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Setting(Base):
+    """Key/value configuration (workflow, evaluation scale, secrets...)."""
+
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class CustomFieldDef(Base):
+    """Dynamic metadata: admin-defined extra fields on job profiles."""
+
+    __tablename__ = "custom_field_defs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)  # storage key
+    label: Mapped[str] = mapped_column(String(128))
+    field_type: Mapped[str] = mapped_column(String(16), default="text")  # text|number|date|select|boolean
+    options: Mapped[list] = mapped_column(JSON, default=list)
+    required: Mapped[bool] = mapped_column(Boolean, default=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Webhook(Base):
+    """Outbound event notifications (Teams/Slack-compatible 'text' + JSON data)."""
+
+    __tablename__ = "webhooks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    url: Mapped[str] = mapped_column(String(1024))
+    events: Mapped[list] = mapped_column(JSON, default=list)  # [] = all events
+    secret: Mapped[str] = mapped_column(String(128), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_status: Mapped[str] = mapped_column(String(64), default="")
+    last_attempt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class Notification(Base):
@@ -365,7 +480,7 @@ class Notification(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(128), index=True)
     # review_due|approval_pending|profile_expired|competency_changed|grade_changed|
-    # workflow_assigned|manager_review|employee_request
+    # workflow_assigned|manager_review|employee_request|profile_published|change_resolved
     notif_type: Mapped[str] = mapped_column(String(32))
     message: Mapped[str] = mapped_column(Text)
     profile_id: Mapped[int | None] = mapped_column(ForeignKey("job_profiles.id"), nullable=True)

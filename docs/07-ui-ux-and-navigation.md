@@ -30,7 +30,7 @@ Login (role picker)
     │       └── AI Assistant ..... quick actions + chat with this profile + similar profiles
     ├── Compare .................. two-profile pickers → highlighted diff report
     ├── AI Assistant ............. standalone: generate/convert/recommend/estimate/translate
-    ├── Import / Export .......... master import, bulk upload, template download, Excel export
+    ├── Import / Export .......... Excel/CSV/Word import, template download, exports
     └── Administration ........... duplicate scan, review housekeeping, audit log (admin)
 ```
 
@@ -61,11 +61,12 @@ competency only-A/shared/only-B columns, responsibilities side-by-side.
 **AI Assistant** — task cards on the left (each labeled with what it needs), input +
 result viewer right; provider badge shows anthropic vs heuristic provenance.
 
-**Import/Export** — one-click master import, drag-in bulk upload with template link,
-bulk Excel export, API pointers. Result banner reports created/updated/skipped.
+**Import/Export** — Excel/CSV bulk upload and single-document import with a template link,
+bulk Excel/CSV/JSON export. A result dialog reports created/updated/skipped and row errors.
 
-**Admin** — duplicate scan list (pairs with % similarity, deep links), review scan,
-backup notes, audit table.
+**Admin** — tabs: Users, API keys, Taxonomy, Custom fields, Workflow (+ evaluation scale),
+Integrations (webhooks, SMTP/SSO status), Data (backup, restore, remove all data), Audit log,
+Organization name.
 
 Screenshots of the running system are reproducible via the Playwright script pattern in
 the verification section of the installation guide.

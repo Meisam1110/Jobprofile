@@ -1,190 +1,225 @@
-import { useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom";
-import { Notification, User, api, currentUser, setUser } from "./api";
+import { atLeast, get, getSession, post, setSession } from "./api";
 import Admin from "./pages/Admin";
+import Approvals from "./pages/Approvals";
 import Assistant from "./pages/Assistant";
+import AuthScreen from "./pages/AuthScreen";
 import Compare from "./pages/Compare";
 import Dashboard from "./pages/Dashboard";
 import ImportExport from "./pages/ImportExport";
-import Login from "./pages/Login";
+import MyCareer from "./pages/MyCareer";
+import Org from "./pages/Org";
 import ProfileDetail from "./pages/ProfileDetail";
 import ProfileEdit from "./pages/ProfileEdit";
+import Reports from "./pages/Reports";
 import Repository from "./pages/Repository";
+import { Notification, Session, Taxonomy, UserRecord } from "./types";
+import { AuthContext, ErrorBox, Loading, Modal, TaxonomyContext, ToastProvider, useAction, useDebounced, useToast } from "./ui";
 
-const NAV = [
-  { to: "/", label: "Dashboard", icon: "📊", roles: ["employee", "manager", "hr", "admin"] },
-  { to: "/profiles", label: "Job Profiles", icon: "📁", roles: ["employee", "manager", "hr", "admin"] },
-  { to: "/compare", label: "Compare", icon: "⚖️", roles: ["employee", "manager", "hr", "admin"] },
-  { to: "/assistant", label: "AI Assistant", icon: "✨", roles: ["employee", "manager", "hr", "admin"] },
-  { to: "/import-export", label: "Import / Export", icon: "🔁", roles: ["hr", "admin"] },
-  { to: "/admin", label: "Administration", icon: "🛡️", roles: ["admin"] },
+interface AuthStatus { initialized: boolean; app_name: string; org_name: string; sso_enabled: boolean; ai_configured: boolean }
+
+const NAV: { to: string; label: string; icon: string; min: string }[] = [
+  { to: "/", label: "Dashboard", icon: "📊", min: "employee" },
+  { to: "/profiles", label: "Job Profiles", icon: "📁", min: "employee" },
+  { to: "/approvals", label: "Approvals", icon: "✅", min: "manager" },
+  { to: "/compare", label: "Compare", icon: "⚖️", min: "employee" },
+  { to: "/org", label: "Organization", icon: "🏢", min: "employee" },
+  { to: "/reports", label: "Reports", icon: "📈", min: "manager" },
+  { to: "/my-career", label: "My Career", icon: "🧭", min: "employee" },
+  { to: "/assistant", label: "AI Assistant", icon: "✨", min: "employee" },
+  { to: "/import-export", label: "Import / Export", icon: "🔁", min: "hr" },
+  { to: "/admin", label: "Administration", icon: "🛡️", min: "hr" },
 ];
 
-function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [showNotifs, setShowNotifs] = useState(false);
-  const navigate = useNavigate();
+const NOTIF_LABEL: Record<string, string> = {
+  review_due: "Review due", approval_pending: "Approval pending", profile_expired: "Profile expired", competency_changed: "Competency changed",
+  grade_changed: "Grade changed", workflow_assigned: "Workflow assigned", manager_review: "Manager review", employee_request: "Employee request",
+  profile_published: "Published", profile_rejected: "Returned to draft", change_resolved: "Suggestion resolved", workflow_comment: "Comment",
+};
 
-  useEffect(() => {
-    api<Notification[]>("/api/notifications").then(setNotifications).catch(() => {});
+export default function App() {
+  const [status, setStatus] = useState<AuthStatus | null>(null);
+  const [session, setSessionState] = useState<Session | null>(getSession());
+  const [failed, setFailed] = useState("");
+
+  const loadStatus = useCallback(() => {
+    get<AuthStatus>("/api/auth/status").then(setStatus).catch((e) => setFailed(String(e.message ?? e)));
   }, []);
-  const unread = notifications.filter((n) => !n.is_read).length;
+  useEffect(loadStatus, [loadStatus]);
+  useEffect(() => {
+    const expire = () => { setSessionState(null); loadStatus(); };
+    window.addEventListener("jp-auth-expired", expire);
+    return () => window.removeEventListener("jp-auth-expired", expire);
+  }, [loadStatus]);
+  useEffect(() => { if (status?.app_name) document.title = status.org_name ? `${status.app_name} · ${status.org_name}` : status.app_name; }, [status]);
+
+  if (failed) return <div className="p-8 text-status-critical">Cannot reach the server: {failed}</div>;
+  if (!status) return <Loading text="Connecting…" />;
+
+  const startSession = (s: Session) => { setSession(s); setSessionState(s); loadStatus(); };
+  if (!session) return <ToastProvider><AuthScreen initialized={status.initialized} orgName={status.org_name} appName={status.app_name} onSession={startSession} /></ToastProvider>;
 
   return (
-    <div className="flex min-h-screen">
-      <aside className="fixed inset-y-0 left-0 z-20 flex w-56 flex-col border-r border-black/10 bg-brand-ink text-white">
-        <div className="flex items-center gap-2 px-4 py-4">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand text-lg font-black text-brand-ink">JP</div>
-          <div>
-            <div className="text-sm font-bold leading-tight">Job Profiles</div>
-            <div className="text-[11px] text-white/60">MTN Irancell · OA, HR</div>
-          </div>
-        </div>
-        <nav className="mt-2 flex-1 space-y-0.5 px-2">
-          {NAV.filter((n) => n.roles.includes(user.role)).map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.to === "/"}
-              className={({ isActive }) =>
-                `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${
-                  isActive ? "bg-brand text-brand-ink font-semibold" : "text-white/80 hover:bg-white/10"
-                }`
-              }
-            >
-              <span aria-hidden>{n.icon}</span>
-              {n.label}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="border-t border-white/10 p-3 text-xs">
-          <div className="font-semibold">{user.full_name}</div>
-          <div className="capitalize text-white/60">{user.role}</div>
-          <button className="mt-2 w-full rounded-md bg-white/10 px-2 py-1 text-white/80 hover:bg-white/20" onClick={onLogout}>
-            Sign out
-          </button>
-        </div>
-      </aside>
-
-      <div className="ml-56 flex-1">
-        <header className="sticky top-0 z-10 flex items-center justify-between border-b border-black/10 bg-surface/95 px-6 py-2.5 backdrop-blur">
-          <GlobalSearch onPick={(id) => navigate(`/profiles/${id}`)} />
-          <div className="relative">
-            <button
-              className="btn-ghost relative"
-              onClick={() => setShowNotifs((s) => !s)}
-              aria-label={`Notifications (${unread} unread)`}
-            >
-              🔔
-              {unread > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-status-critical px-1 text-[10px] font-bold text-white">
-                  {unread}
-                </span>
-              )}
-            </button>
-            {showNotifs && (
-              <div className="absolute right-0 mt-2 max-h-96 w-96 overflow-auto rounded-xl border border-black/10 bg-white shadow-lg">
-                {notifications.length === 0 && <div className="p-4 text-sm text-ink-muted">No notifications.</div>}
-                {notifications.map((n) => (
-                  <button
-                    key={n.id}
-                    className={`block w-full border-b border-black/5 px-4 py-2.5 text-left text-sm hover:bg-plane ${n.is_read ? "text-ink-muted" : ""}`}
-                    onClick={() => {
-                      api(`/api/notifications/${n.id}/read`, { method: "POST" }).catch(() => {});
-                      setNotifications((list) => list.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
-                      if (n.profile_id) navigate(`/profiles/${n.profile_id}`);
-                      setShowNotifs(false);
-                    }}
-                  >
-                    <span className="mr-1.5 rounded bg-plane px-1.5 py-0.5 text-[10px] font-semibold uppercase text-ink-secondary">
-                      {n.notif_type.replaceAll("_", " ")}
-                    </span>
-                    {n.message}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </header>
-        <main className="p-6">
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/profiles" element={<Repository />} />
-            <Route path="/profiles/new" element={<ProfileEdit />} />
-            <Route path="/profiles/:id" element={<ProfileDetail user={user} />} />
-            <Route path="/profiles/:id/edit" element={<ProfileEdit />} />
-            <Route path="/compare" element={<Compare />} />
-            <Route path="/assistant" element={<Assistant />} />
-            <Route path="/import-export" element={<ImportExport />} />
-            <Route path="/admin" element={<Admin />} />
-            <Route path="*" element={<Navigate to="/" />} />
-          </Routes>
-        </main>
-      </div>
-    </div>
+    <ToastProvider>
+      <Authenticated session={session} status={status} onLogout={() => { setSession(null); setSessionState(null); loadStatus(); }} onUser={(u) => startSession({ ...session, user: u })} onStatus={loadStatus} />
+    </ToastProvider>
   );
 }
 
-function GlobalSearch({ onPick }: { onPick: (id: number) => void }) {
-  const [q, setQ] = useState("");
-  const [hits, setHits] = useState<{ id: number; job_title: string }[]>([]);
-  useEffect(() => {
-    if (q.length < 2) return setHits([]);
-    const timer = setTimeout(() => {
-      api<{ id: number; job_title: string }[]>(`/api/search/autocomplete?q=${encodeURIComponent(q)}`)
-        .then(setHits)
-        .catch(() => setHits([]));
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [q]);
+function Authenticated({ session, status, onLogout, onUser, onStatus }: { session: Session; status: AuthStatus; onLogout: () => void; onUser: (u: UserRecord) => void; onStatus: () => void }) {
+  const user = session.user;
+  const [tax, setTax] = useState<Taxonomy | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const loadTax = useCallback(() => { get<Taxonomy>("/api/taxonomy").then(setTax).catch(() => {}); }, []);
+  useEffect(loadTax, [loadTax]);
+  const refreshUser = useCallback(() => { get<{ username: string }>("/api/auth/me").then(() => onUser(user)); }, [onUser, user]);
+
   return (
-    <div className="relative w-96">
-      <input
-        className="input"
-        placeholder="Search job profiles…  (title, code, competency)"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-      />
+    <AuthContext.Provider value={{ user, logout: onLogout, refreshUser }}>
+      <TaxonomyContext.Provider value={{ tax, reload: loadTax }}>
+        <div className="flex min-h-screen">
+          <aside className="fixed inset-y-0 left-0 z-20 flex w-56 flex-col border-r border-black/10 bg-brand-ink text-white">
+            <div className="flex items-center gap-2 px-4 py-4">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand text-lg font-black text-brand-ink">JP</div>
+              <div className="min-w-0">
+                <div className="truncate text-sm font-bold leading-tight">Job Profiles</div>
+                <div className="truncate text-[11px] text-white/60">{status.org_name || "Management System"}</div>
+              </div>
+            </div>
+            <nav className="mt-2 flex-1 space-y-0.5 overflow-y-auto px-2" aria-label="Main">
+              {NAV.filter((n) => atLeast(user.role, n.min)).map((n) => (
+                <NavLink key={n.to} to={n.to} end={n.to === "/"} className={({ isActive }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${isActive ? "bg-brand font-semibold text-brand-ink" : "text-white/80 hover:bg-white/10"}`}>
+                  <span aria-hidden>{n.icon}</span>{n.label}
+                </NavLink>
+              ))}
+            </nav>
+            <div className="border-t border-white/10 p-3 text-xs">
+              <div className="truncate font-semibold">{user.full_name || user.username}</div>
+              <div className="capitalize text-white/60">{user.role}</div>
+              <div className="mt-2 flex gap-1.5">
+                <button className="flex-1 rounded-md bg-white/10 px-2 py-1 text-white/80 hover:bg-white/20" onClick={() => setShowPassword(true)}>Password</button>
+                <button className="flex-1 rounded-md bg-white/10 px-2 py-1 text-white/80 hover:bg-white/20" onClick={onLogout}>Sign out</button>
+              </div>
+            </div>
+          </aside>
+          <div className="ml-56 min-w-0 flex-1">
+            <header className="no-print sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-black/10 bg-surface/95 px-6 py-2.5 backdrop-blur">
+              <GlobalSearch />
+              <Bell />
+            </header>
+            <main className="p-6">
+              <Routes>
+                <Route path="/" element={<Dashboard />} />
+                <Route path="/profiles" element={<Repository />} />
+                <Route path="/profiles/new" element={<ProfileEdit />} />
+                <Route path="/profiles/:id" element={<ProfileDetail />} />
+                <Route path="/profiles/:id/edit" element={<ProfileEdit />} />
+                <Route path="/approvals" element={atLeast(user.role, "manager") ? <Approvals /> : <Navigate to="/" />} />
+                <Route path="/compare" element={<Compare />} />
+                <Route path="/org" element={<Org />} />
+                <Route path="/reports" element={atLeast(user.role, "manager") ? <Reports /> : <Navigate to="/" />} />
+                <Route path="/my-career" element={<MyCareer />} />
+                <Route path="/assistant" element={<Assistant />} />
+                <Route path="/import-export" element={atLeast(user.role, "hr") ? <ImportExport /> : <Navigate to="/" />} />
+                <Route path="/admin" element={atLeast(user.role, "hr") ? <Admin onBranding={onStatus} /> : <Navigate to="/" />} />
+                <Route path="*" element={<Navigate to="/" />} />
+              </Routes>
+            </main>
+          </div>
+        </div>
+        {showPassword && <PasswordModal onClose={() => setShowPassword(false)} />}
+      </TaxonomyContext.Provider>
+    </AuthContext.Provider>
+  );
+}
+
+function GlobalSearch() {
+  const navigate = useNavigate();
+  const [q, setQ] = useState("");
+  const debounced = useDebounced(q, 200);
+  const [hits, setHits] = useState<{ id: number; job_title: string; job_code: string; grade: string }[]>([]);
+  useEffect(() => {
+    if (debounced.length < 2) return setHits([]);
+    get<typeof hits>("/api/search/autocomplete", { q: debounced }).then(setHits).catch(() => setHits([]));
+  }, [debounced]);
+  return (
+    <form className="relative w-[28rem] max-w-full" onSubmit={(e) => { e.preventDefault(); if (q.trim()) { navigate(`/profiles?q=${encodeURIComponent(q.trim())}`); setQ(""); setHits([]); } }} role="search">
+      <input className="input" placeholder="Search profiles — title, code, competency, or “level 3 finance managers”" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search job profiles" />
       {hits.length > 0 && (
         <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-black/10 bg-white shadow-lg">
           {hits.map((h) => (
-            <button
-              key={h.id}
-              className="block w-full px-3 py-2 text-left text-sm hover:bg-plane"
-              onClick={() => {
-                setQ("");
-                setHits([]);
-                onPick(h.id);
-              }}
-            >
-              {h.job_title}
+            <button key={h.id} type="button" className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-plane" onClick={() => { setQ(""); setHits([]); navigate(`/profiles/${h.id}`); }}>
+              <span>{h.job_title}</span><span className="text-xs text-ink-muted">{h.job_code}{h.grade && ` · L${h.grade}`}</span>
             </button>
           ))}
+        </div>
+      )}
+    </form>
+  );
+}
+
+function Bell() {
+  const navigate = useNavigate();
+  const [count, setCount] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<Notification[]>([]);
+  const refresh = useCallback(() => { get<{ count: number }>("/api/notifications/unread-count").then((r) => setCount(r.count)).catch(() => {}); }, []);
+  useEffect(() => { refresh(); const t = setInterval(refresh, 45000); return () => clearInterval(t); }, [refresh]);
+  useEffect(() => { if (open) get<Notification[]>("/api/notifications").then(setItems).catch(() => {}); }, [open]);
+  return (
+    <div className="relative">
+      <button className="btn-ghost relative" onClick={() => setOpen((o) => !o)} aria-label={`Notifications (${count} unread)`} aria-expanded={open}>
+        🔔{count > 0 && <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-status-critical px-1 text-[10px] font-bold text-white">{count > 99 ? "99+" : count}</span>}
+      </button>
+      {open && (
+        <div className="absolute right-0 mt-2 w-96 overflow-hidden rounded-xl border border-black/10 bg-white shadow-lg">
+          <div className="flex items-center justify-between border-b border-black/5 px-4 py-2 text-sm font-semibold">
+            Notifications
+            <button className="text-xs font-normal text-series-1 hover:underline" onClick={() => post("/api/notifications/read-all").then(() => { setCount(0); setItems((l) => l.map((n) => ({ ...n, is_read: true }))); })}>Mark all read</button>
+          </div>
+          <div className="max-h-96 overflow-auto">
+            {items.length === 0 && <div className="p-4 text-sm text-ink-muted">You are all caught up.</div>}
+            {items.map((n) => (
+              <button key={n.id} className={`block w-full border-b border-black/5 px-4 py-2.5 text-left text-sm hover:bg-plane ${n.is_read ? "text-ink-muted" : ""}`}
+                onClick={() => { post(`/api/notifications/${n.id}/read`).then(refresh); setOpen(false); if (n.profile_id) navigate(`/profiles/${n.profile_id}`); }}>
+                <span className="mr-1.5 rounded bg-plane px-1.5 py-0.5 text-[10px] font-semibold uppercase text-ink-secondary">{NOTIF_LABEL[n.notif_type] ?? n.notif_type}</span>
+                {n.message}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>
   );
 }
 
-export default function App() {
-  const [user, setUserState] = useState<User | null>(currentUser());
-  if (!user) {
-    return (
-      <Login
-        onLogin={(u) => {
-          setUser(u);
-          setUserState(u);
-        }}
-      />
-    );
+function PasswordModal({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  const { busy, run } = useAction();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [again, setAgain] = useState("");
+  const [error, setError] = useState("");
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (next !== again) return setError("The new passwords do not match.");
+    setError("");
+    const r = await run(() => post("/api/auth/change-password", { current_password: current, new_password: next }));
+    if (r) { toast.ok("Password changed"); onClose(); }
   }
   return (
-    <Shell
-      user={user}
-      onLogout={() => {
-        setUser(null);
-        setUserState(null);
-      }}
-    />
+    <Modal title="Change password" onClose={onClose}>
+      <form onSubmit={submit}>
+        <label className="label" htmlFor="cp">Current password</label>
+        <input id="cp" type="password" className="input mb-3" autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
+        <label className="label" htmlFor="np">New password (8+ characters)</label>
+        <input id="np" type="password" className="input mb-3" autoComplete="new-password" required minLength={8} value={next} onChange={(e) => setNext(e.target.value)} />
+        <label className="label" htmlFor="np2">Repeat new password</label>
+        <input id="np2" type="password" className="input mb-3" autoComplete="new-password" required value={again} onChange={(e) => setAgain(e.target.value)} />
+        <ErrorBox message={error} />
+        <div className="mt-3 flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>Cancel</button><button className="btn-primary" disabled={busy}>Change password</button></div>
+      </form>
+    </Modal>
   );
 }

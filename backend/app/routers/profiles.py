@@ -1,47 +1,93 @@
-"""Job profile CRUD, versions, career paths, workflow actions."""
+"""Job profile CRUD, quality gate, versions, bulk actions, career paths,
+translations, change requests, job evaluation and the approval workflow."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import json
+from datetime import timedelta
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import ValidationError
 from sqlalchemy import or_
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .. import models, schemas
 from ..database import get_db
-from ..security import CurrentUser, get_current_user, require_role
+from ..security import CurrentUser, get_current_user, require_role, write_allowed
+from ..services import ai as ai_service
+from ..services import notifications as notif
 from ..services import workflow as wf
-from ..services.importer import get_or_create
-from ..services.similarity import INDEX
-from ..services.versioning import audit, notify, snapshot
+from ..services.profilesvc import (
+    SCALAR_FIELDS,
+    TEXT_FIELDS,
+    apply_children,
+    apply_scalars,
+    completeness,
+    diff_snapshots,
+    ensure_unique_job_code,
+    generate_job_code,
+    resolve_taxonomy,
+    serialize_profile,
+    validate_custom_fields,
+)
+from ..services.settingsvc import get_setting
+from ..services.similarity import INDEX, check_title
+from ..services.versioning import audit, content_hash, snapshot
 
-router = APIRouter(prefix="/api/profiles", tags=["profiles"])
+router = APIRouter(prefix="/api/profiles", tags=["profiles"], dependencies=[Depends(get_current_user)])
 
-DETAIL_OPTIONS = [
+LIST_OPTIONS = [
     joinedload(models.JobProfile.grade),
     joinedload(models.JobProfile.role_family),
     joinedload(models.JobProfile.job_family),
     joinedload(models.JobProfile.division),
     joinedload(models.JobProfile.department),
 ]
+DETAIL_OPTIONS = LIST_OPTIONS + [
+    selectinload(models.JobProfile.responsibilities),
+    selectinload(models.JobProfile.kpis),
+    selectinload(models.JobProfile.profile_competencies).joinedload(models.ProfileCompetency.competency),
+    selectinload(models.JobProfile.profile_skills).joinedload(models.ProfileSkill.skill),
+    selectinload(models.JobProfile.qualifications),
+    selectinload(models.JobProfile.learning_items),
+    selectinload(models.JobProfile.translations),
+    selectinload(models.JobProfile.workflow_events),
+]
 
 
 def load_profile(db: Session, profile_id: int) -> models.JobProfile:
-    profile = (
-        db.query(models.JobProfile)
-        .options(
-            *DETAIL_OPTIONS,
-            joinedload(models.JobProfile.responsibilities),
-            joinedload(models.JobProfile.kpis),
-            joinedload(models.JobProfile.profile_competencies).joinedload(models.ProfileCompetency.competency),
-            joinedload(models.JobProfile.profile_skills).joinedload(models.ProfileSkill.skill),
-            joinedload(models.JobProfile.qualifications),
-        )
-        .get(profile_id)
-    )
+    profile = db.query(models.JobProfile).options(*DETAIL_OPTIONS).filter(models.JobProfile.id == profile_id).first()
     if not profile:
         raise HTTPException(404, "Job profile not found")
     return profile
 
 
+def detail(profile: models.JobProfile) -> schemas.ProfileDetail:
+    out = schemas.ProfileDetail.model_validate(profile)
+    out.languages = sorted(t.language for t in profile.translations)
+    return out
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _validate(data: dict) -> schemas.ProfileCreate:
+    try:
+        return schemas.ProfileCreate.model_validate(data)
+    except ValidationError as exc:
+        raise HTTPException(422, json.loads(exc.json()))
+
+
+def _user_exists(db: Session, username: str) -> bool:
+    return db.query(models.User.id).filter_by(username=username).first() is not None
+
+
+def _notify_owner(db: Session, profile: models.JobProfile, notif_type: str, message: str, exclude: str | None = None) -> None:
+    if profile.created_by and profile.created_by != exclude and _user_exists(db, profile.created_by):
+        notif.notify(db, [profile.created_by], notif_type, message, profile.id)
+
+
+# ------------------------------------------------------------------- list
 @router.get("", response_model=schemas.PagedProfiles)
 def list_profiles(
     db: Session = Depends(get_db),
@@ -53,325 +99,547 @@ def list_profiles(
     role_family: str = "",
     job_family: str = "",
     active: bool | None = None,
+    template: bool | None = None,
+    owner: str = "",
     sort: str = "job_title",
+    desc: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=200),
 ):
-    query = db.query(models.JobProfile).options(*DETAIL_OPTIONS)
+    query = db.query(models.JobProfile).options(*LIST_OPTIONS)
     if q:
-        like = f"%{q}%"
-        query = query.filter(
-            or_(
-                models.JobProfile.job_title.ilike(like),
-                models.JobProfile.job_code.ilike(like),
-                models.JobProfile.mission.ilike(like),
-                models.JobProfile.location.ilike(like),
-                models.JobProfile.reports_to.ilike(like),
-            )
-        )
+        like = f"%{_escape_like(q)}%"
+        query = query.filter(or_(*[getattr(models.JobProfile, col).ilike(like, escape="\\") for col in
+                                    ("job_title", "job_code", "mission", "location", "reports_to")]))
     if status:
         query = query.filter(models.JobProfile.status == status)
     if active is not None:
         query = query.filter(models.JobProfile.is_active.is_(active))
+    if template is not None:
+        query = query.filter(models.JobProfile.is_template.is_(template))
+    if owner:
+        query = query.filter(models.JobProfile.created_by == owner)
     if grade:
         query = query.join(models.Grade, models.JobProfile.grade_id == models.Grade.id).filter(models.Grade.code == grade)
     if division:
-        query = query.join(models.OrgUnit, models.JobProfile.division_id == models.OrgUnit.id).filter(
-            models.OrgUnit.name == division
-        )
+        unit = db.query(models.OrgUnit).filter_by(name=division, unit_type="division").first()
+        query = query.filter(models.JobProfile.division_id == (unit.id if unit else -1))
     if department:
-        dept = db.query(models.OrgUnit).filter_by(name=department, unit_type="department").first()
-        query = query.filter(models.JobProfile.department_id == (dept.id if dept else -1))
+        unit = db.query(models.OrgUnit).filter_by(name=department, unit_type="department").first()
+        query = query.filter(models.JobProfile.department_id == (unit.id if unit else -1))
     if role_family:
         rf = db.query(models.RoleFamily).filter_by(name=role_family).first()
         query = query.filter(models.JobProfile.role_family_id == (rf.id if rf else -1))
     if job_family:
         jf = db.query(models.JobFamily).filter_by(name=job_family).first()
         query = query.filter(models.JobProfile.job_family_id == (jf.id if jf else -1))
-
     total = query.count()
-    sort_col = {
-        "job_title": models.JobProfile.job_title,
-        "updated_at": models.JobProfile.updated_at.desc(),
-        "status": models.JobProfile.status,
-        "grade": models.JobProfile.grade_id,
-    }.get(sort, models.JobProfile.job_title)
-    items = query.order_by(sort_col).offset((page - 1) * page_size).limit(page_size).all()
+    columns = {"job_title": models.JobProfile.job_title, "job_code": models.JobProfile.job_code,
+               "updated_at": models.JobProfile.updated_at, "status": models.JobProfile.status,
+               "grade": models.JobProfile.grade_id, "version": models.JobProfile.version,
+               "approved_date": models.JobProfile.approved_date}
+    column = columns.get(sort, models.JobProfile.job_title)
+    items = query.order_by(column.desc() if desc else column.asc(), models.JobProfile.id).offset((page - 1) * page_size).limit(page_size).all()
     return {"total": total, "page": page, "page_size": page_size, "items": items}
+
+
+@router.get("/check-title")
+def check_profile_title(title: str, exclude_id: int | None = None, db: Session = Depends(get_db)):
+    """Duplicate guard: exact and near-duplicate titles already in the library."""
+    return check_title(db, title, exclude_id)
+
+
+# ------------------------------------------------------------------ create
+@router.post("", response_model=schemas.ProfileDetail, status_code=201)
+def create_profile(
+    data: schemas.ProfileCreate,
+    allow_duplicate: bool = False,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(require_role("hr")),
+):
+    write_allowed(user)
+    dup = check_title(db, data.job_title)
+    if dup["exact"] and not allow_duplicate:
+        raise HTTPException(409, {"message": "A profile with this title already exists", "duplicates": dup["exact"]})
+    profile = models.JobProfile(job_title=data.job_title, created_by=user.username, updated_by=user.username, version=0)
+    db.add(profile)
+    apply_scalars(profile, data)
+    profile.custom_fields = validate_custom_fields(db, data.custom_fields)
+    resolve_taxonomy(db, profile, data)
+    if data.job_code:
+        ensure_unique_job_code(db, data.job_code)
+        profile.job_code = data.job_code
+    else:
+        profile.job_code = generate_job_code(db, data.division)
+    db.flush()
+    apply_children(db, profile, data)
+    db.flush()
+    snapshot(db, profile, user.username, "Created")
+    audit(db, user.username, "create", "profile", profile.id, {"title": profile.job_title})
+    notif.emit_event(db, "profile.created", f"'{profile.job_title}' was created by {user.username}", {"id": profile.id})
+    db.commit()
+    INDEX.dirty = True
+    return detail(load_profile(db, profile.id))
 
 
 @router.get("/{profile_id}", response_model=schemas.ProfileDetail)
 def get_profile(profile_id: int, db: Session = Depends(get_db)):
-    return load_profile(db, profile_id)
+    return detail(load_profile(db, profile_id))
 
 
-def _resolve_taxonomy(db: Session, payload: schemas.ProfileCreate | schemas.ProfileUpdate, profile: models.JobProfile):
-    if payload.grade_code is not None:
-        grade = db.query(models.Grade).filter_by(code=payload.grade_code).first()
-        profile.grade_id = grade.id if grade else None
-        profile.band = grade.band if grade else profile.band
-    if payload.role_family is not None:
-        profile.role_family_id = get_or_create(db, models.RoleFamily, name=payload.role_family).id if payload.role_family else None
-    if payload.job_family is not None:
-        profile.job_family_id = (
-            get_or_create(db, models.JobFamily, defaults={"role_family_id": profile.role_family_id}, name=payload.job_family).id
-            if payload.job_family
-            else None
-        )
-    if payload.division is not None:
-        profile.division_id = (
-            get_or_create(db, models.OrgUnit, defaults={"code": ""}, name=payload.division, unit_type="division").id
-            if payload.division
-            else None
-        )
-    if payload.department is not None:
-        profile.department_id = (
-            get_or_create(
-                db, models.OrgUnit, defaults={"code": "", "parent_id": profile.division_id}, name=payload.department, unit_type="department"
-            ).id
-            if payload.department
-            else None
-        )
+@router.get("/{profile_id}/validate")
+def validate_profile(profile_id: int, db: Session = Depends(get_db)):
+    """Quality gate: what blocks submission and what is only a warning."""
+    return completeness(db, load_profile(db, profile_id))
 
 
-SCALAR_FIELDS = [
-    "job_title", "job_code", "position_code", "sub_family", "band", "org_level", "location",
-    "employment_type", "reports_to", "direct_reports", "job_category", "flsa_status", "language",
-    "mission", "context", "business_value", "success_definition", "responsibilities_text",
-    "collaboration_text", "authorities_text", "education_text", "experience_text", "trainings_text",
-    "behavioral_text", "working_conditions", "performance_standards", "collaboration",
-    "authority_matrix", "success_profile", "work_conditions", "signoff", "custom_fields",
-]
-
-
-def _apply_children(db: Session, profile: models.JobProfile, payload: schemas.ProfileCreate):
-    db.query(models.Responsibility).filter_by(profile_id=profile.id).delete()
-    for i, r in enumerate(payload.responsibilities):
-        db.add(models.Responsibility(profile_id=profile.id, sort_order=r.sort_order or i, **r.model_dump(exclude={"sort_order"})))
-    db.query(models.ProfileKPI).filter_by(profile_id=profile.id).delete()
-    for k in payload.kpis:
-        db.add(models.ProfileKPI(profile_id=profile.id, **k.model_dump()))
-    db.query(models.ProfileCompetency).filter_by(profile_id=profile.id).delete()
-    for c in payload.competencies:
-        comp = get_or_create(
-            db, models.Competency, defaults={"category": c.category}, name=c.name[:250], comp_type=c.comp_type
-        )
-        db.add(
-            models.ProfileCompetency(
-                profile_id=profile.id,
-                competency_id=comp.id,
-                required_level=c.required_level,
-                desired_level=c.desired_level,
-                importance=c.importance,
-                assessment_method=c.assessment_method,
-            )
-        )
-    db.query(models.ProfileSkill).filter_by(profile_id=profile.id).delete()
-    for s in payload.skills:
-        skill = get_or_create(db, models.Skill, defaults={"category": s.category}, name=s.name[:250])
-        db.add(models.ProfileSkill(profile_id=profile.id, skill_id=skill.id, requirement=s.requirement, level=s.level))
-    db.query(models.Qualification).filter_by(profile_id=profile.id).delete()
-    for qual in payload.qualifications:
-        db.add(models.Qualification(profile_id=profile.id, **qual.model_dump()))
-
-
-@router.post("", response_model=schemas.ProfileDetail, status_code=201)
-def create_profile(
-    payload: schemas.ProfileCreate,
-    db: Session = Depends(get_db),
-    user: CurrentUser = Depends(require_role("hr")),
-):
-    profile = models.JobProfile(job_title=payload.job_title, created_by=user.username, updated_by=user.username)
-    db.add(profile)
-    for field in SCALAR_FIELDS:
-        setattr(profile, field, getattr(payload, field))
-    _resolve_taxonomy(db, payload, profile)
-    db.flush()
-    _apply_children(db, profile, payload)
-    profile.version = 0
-    snapshot(db, profile, user.username, payload.change_note or "Created")
-    audit(db, user.username, "create", "profile", profile.id, {"title": profile.job_title})
-    db.commit()
-    INDEX.dirty = True
-    return load_profile(db, profile.id)
-
-
+# ------------------------------------------------------------------ update
 @router.put("/{profile_id}", response_model=schemas.ProfileDetail)
 def update_profile(
     profile_id: int,
-    payload: schemas.ProfileUpdate,
+    payload: dict = Body(...),
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(require_role("hr")),
 ):
+    """Partial update: keys that are omitted keep their current value; child
+    lists (responsibilities, kpis, ...) are replaced only when provided."""
+    write_allowed(user)
     profile = load_profile(db, profile_id)
-    data = payload.model_dump(exclude_unset=True)
-    for field in SCALAR_FIELDS:
-        if field in data and data[field] is not None:
-            setattr(profile, field, data[field])
-    _resolve_taxonomy(db, payload, profile)
-    if any(k in data for k in ("responsibilities", "kpis", "competencies", "skills", "qualifications")):
-        # full child replacement (editor always sends complete lists)
-        merged = schemas.ProfileCreate(
-            job_title=profile.job_title,
-            responsibilities=payload.responsibilities,
-            kpis=payload.kpis,
-            competencies=payload.competencies,
-            skills=payload.skills,
-            qualifications=payload.qualifications,
-        )
-        _apply_children(db, profile, merged)
+    if profile.status == "Archived":
+        raise HTTPException(409, "Archived profiles cannot be edited - restore it first")
+    before = serialize_profile(profile)
+    note = str(payload.get("change_note") or "Updated")
+    reapproval = bool(payload.get("reapproval", True))
+    merged = {**before, **{k: v for k, v in payload.items() if k in schemas.ProfileCreate.model_fields}}
+    data = _validate(merged)
+    if data.job_code and data.job_code != profile.job_code:
+        ensure_unique_job_code(db, data.job_code, exclude_id=profile.id)
+    apply_scalars(profile, data)
+    if data.job_code:
+        profile.job_code = data.job_code
+    profile.custom_fields = validate_custom_fields(db, data.custom_fields)
+    resolve_taxonomy(db, profile, data)
+    apply_children(db, profile, data)
     profile.updated_by = user.username
-    snapshot(db, profile, user.username, payload.change_note or "Updated")
+
+    stages = wf.all_stages(get_setting(db, "workflow"))
+    restarted = None
+    if profile.status in stages:
+        restarted = f"Edited during review ('{profile.status}') - review restarted"
+    elif profile.status == "Published" and reapproval:
+        restarted = "Edited after publication - re-approval required"
+    if restarted:
+        db.add(models.WorkflowEvent(profile_id=profile.id, event_type="edit", from_state=profile.status, to_state="Draft",
+                                    actor=user.username, actor_role=user.role, comment=restarted))
+        profile.status = "Draft"
+    db.flush()
+    snapshot(db, profile, user.username, note)  # also refreshes relationship objects
+
+    after = serialize_profile(profile)
+    if before["grade_code"] != after["grade_code"]:
+        msg = f"Grade of '{profile.job_title}' changed from {before['grade_code'] or 'none'} to {after['grade_code'] or 'none'} by {user.username}"
+        notif.notify_role(db, "hr", "grade_changed", msg, profile.id, exclude=user.username)
+        _notify_owner(db, profile, "grade_changed", msg, exclude=user.username)
+    if {c["name"] for c in before["competencies"]} != {c["name"] for c in after["competencies"]}:
+        msg = f"Competencies of '{profile.job_title}' were changed by {user.username}"
+        notif.notify_role(db, "hr", "competency_changed", msg, profile.id, exclude=user.username)
     audit(db, user.username, "update", "profile", profile.id)
+    notif.emit_event(db, "profile.updated", f"'{profile.job_title}' was updated by {user.username}", {"id": profile.id})
     db.commit()
     INDEX.dirty = True
-    return load_profile(db, profile_id)
+    return detail(load_profile(db, profile_id))
 
 
 @router.post("/{profile_id}/duplicate", response_model=schemas.ProfileDetail, status_code=201)
 def duplicate_profile(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
-    """Use an existing profile as a template for a new one."""
-    source = load_profile(db, profile_id)
-    clone = models.JobProfile(job_title=f"{source.job_title} (Copy)", created_by=user.username, status="Draft", version=0)
-    for field in SCALAR_FIELDS:
-        if field != "job_title":
-            setattr(clone, field, getattr(source, field))
-    for rel in ("grade_id", "role_family_id", "job_family_id", "division_id", "department_id"):
-        setattr(clone, rel, getattr(source, rel))
-    clone.source_file = ""
+    """Create a new Draft from an existing profile or template."""
+    write_allowed(user)
+    source = serialize_profile(load_profile(db, profile_id))
+    source.update(job_title=f"{source['job_title']} (Copy)"[:255], job_code="", is_template=False, document_version="1.0", signoff={})
+    data = _validate(source)
+    clone = models.JobProfile(job_title=data.job_title, created_by=user.username, updated_by=user.username, version=0, status="Draft")
     db.add(clone)
+    apply_scalars(clone, data)
+    clone.custom_fields = validate_custom_fields(db, data.custom_fields)
+    resolve_taxonomy(db, clone, data)
+    clone.job_code = generate_job_code(db, data.division)
     db.flush()
-    for r in source.responsibilities:
-        db.add(models.Responsibility(profile_id=clone.id, text=r.text, pct_time=r.pct_time, frequency=r.frequency, sort_order=r.sort_order))
-    for pc in source.profile_competencies:
-        db.add(models.ProfileCompetency(profile_id=clone.id, competency_id=pc.competency_id, required_level=pc.required_level, desired_level=pc.desired_level, importance=pc.importance, assessment_method=pc.assessment_method))
-    for k in source.kpis:
-        db.add(models.ProfileKPI(profile_id=clone.id, name=k.name, kpi_type=k.kpi_type, weight=k.weight, owner=k.owner, formula=k.formula, measurement_method=k.measurement_method))
-    for qual in source.qualifications:
-        db.add(models.Qualification(profile_id=clone.id, qual_type=qual.qual_type, text=qual.text, mandatory=qual.mandatory))
-    snapshot(db, clone, user.username, f"Duplicated from #{source.id}")
-    audit(db, user.username, "duplicate", "profile", clone.id, {"source": source.id})
+    apply_children(db, clone, data)
+    db.flush()
+    snapshot(db, clone, user.username, f"Duplicated from #{profile_id}")
+    audit(db, user.username, "duplicate", "profile", clone.id, {"source": profile_id})
     db.commit()
     INDEX.dirty = True
-    return load_profile(db, clone.id)
+    return detail(load_profile(db, clone.id))
 
 
 @router.delete("/{profile_id}", status_code=204)
-def deactivate_profile(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
-    """Soft delete — marks inactive (hard deletes are an admin DB operation)."""
+def archive_profile(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    """Soft delete: the profile is archived and hidden from active lists, history is kept."""
+    write_allowed(user)
     profile = load_profile(db, profile_id)
     profile.is_active = False
     profile.status = "Archived"
-    audit(db, user.username, "deactivate", "profile", profile.id)
+    db.add(models.WorkflowEvent(profile_id=profile.id, event_type="transition", to_state="Archived", actor=user.username, actor_role=user.role, comment="Archived"))
+    audit(db, user.username, "archive", "profile", profile.id)
     db.commit()
     INDEX.dirty = True
 
 
-# --------------------------------------------------------------- versions
+# -------------------------------------------------------------------- bulk
+@router.post("/bulk")
+def bulk_update(
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(require_role("hr")),
+):
+    """Bulk actions: archive, restore, set_template, unset_template, set_grade, set_division, set_job_family."""
+    write_allowed(user)
+    ids = [int(i) for i in payload.get("ids", [])]
+    action = payload.get("action")
+    value = payload.get("value")
+    if not ids or len(ids) > 500:
+        raise HTTPException(422, "Provide between 1 and 500 profile ids")
+    updated = 0
+    for pid in ids:
+        profile = db.query(models.JobProfile).options(*DETAIL_OPTIONS).filter_by(id=pid).first()
+        if not profile:
+            continue
+        if action == "archive":
+            profile.is_active, profile.status = False, "Archived"
+        elif action == "restore":
+            if profile.status == "Archived":
+                profile.is_active, profile.status = True, "Draft"
+        elif action in ("set_template", "unset_template"):
+            profile.is_template = action == "set_template"
+        elif action in ("set_grade", "set_division", "set_job_family"):
+            data = _validate(serialize_profile(profile))
+            if action == "set_grade":
+                data.grade_code = value or None
+            elif action == "set_division":
+                data.division = value or None
+            else:
+                data.job_family = value or None
+            resolve_taxonomy(db, profile, data)
+        else:
+            raise HTTPException(422, f"Unknown bulk action '{action}'")
+        profile.updated_by = user.username
+        db.flush()
+        snapshot(db, profile, user.username, f"Bulk: {action}" + (f" = {value}" if value else ""))
+        updated += 1
+    audit(db, user.username, f"bulk:{action}", "profile", "", {"count": updated, "value": value})
+    db.commit()
+    INDEX.dirty = True
+    return {"updated": updated}
+
+
+# ----------------------------------------------------------------- versions
 @router.get("/{profile_id}/versions", response_model=list[schemas.VersionOut])
 def list_versions(profile_id: int, db: Session = Depends(get_db)):
     load_profile(db, profile_id)
     return db.query(models.ProfileVersion).filter_by(profile_id=profile_id).order_by(models.ProfileVersion.version_no.desc()).all()
 
 
-@router.get("/{profile_id}/versions/{version_no}")
-def get_version(profile_id: int, version_no: int, db: Session = Depends(get_db)):
+def _version(db: Session, profile_id: int, version_no: int) -> models.ProfileVersion:
     version = db.query(models.ProfileVersion).filter_by(profile_id=profile_id, version_no=version_no).first()
     if not version:
-        raise HTTPException(404, "Version not found")
-    return {"version_no": version.version_no, "change_note": version.change_note, "changed_by": version.changed_by, "created_at": version.created_at, "snapshot": version.snapshot}
+        raise HTTPException(404, f"Version {version_no} not found")
+    return version
 
 
-# ------------------------------------------------------------ career path
+@router.get("/{profile_id}/versions/{version_no}")
+def get_version(profile_id: int, version_no: int, db: Session = Depends(get_db)):
+    v = _version(db, profile_id, version_no)
+    return {"version_no": v.version_no, "change_note": v.change_note, "changed_by": v.changed_by, "created_at": v.created_at, "snapshot": v.snapshot}
+
+
+@router.get("/{profile_id}/versions/{a}/diff/{b}")
+def diff_versions(profile_id: int, a: int, b: int, db: Session = Depends(get_db)):
+    """What changed between two versions (a = older, b = newer)."""
+    return diff_snapshots(_version(db, profile_id, a).snapshot, _version(db, profile_id, b).snapshot)
+
+
+@router.post("/{profile_id}/versions/{version_no}/restore", response_model=schemas.ProfileDetail)
+def restore_version(profile_id: int, version_no: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    write_allowed(user)
+    profile = load_profile(db, profile_id)
+    snap = _version(db, profile_id, version_no).snapshot
+    data = _validate({**snap, "job_code": profile.job_code})
+    apply_scalars(profile, data)
+    profile.custom_fields = validate_custom_fields(db, data.custom_fields)
+    resolve_taxonomy(db, profile, data)
+    apply_children(db, profile, data)
+    profile.updated_by = user.username
+    profile.status = "Draft" if profile.status != "Archived" else profile.status
+    db.add(models.WorkflowEvent(profile_id=profile.id, event_type="edit", from_state=profile.status, to_state="Draft",
+                                actor=user.username, actor_role=user.role, comment=f"Restored version {version_no}"))
+    db.flush()
+    snapshot(db, profile, user.username, f"Restored from version {version_no}")
+    audit(db, user.username, "restore_version", "profile", profile.id, {"version": version_no})
+    db.commit()
+    INDEX.dirty = True
+    return detail(load_profile(db, profile_id))
+
+
+# -------------------------------------------------------------- career path
 @router.get("/{profile_id}/career-path", response_model=list[schemas.CareerPathEdge])
 def career_path(profile_id: int, db: Session = Depends(get_db)):
     load_profile(db, profile_id)
     edges = []
     for edge in db.query(models.CareerPath).filter_by(from_profile_id=profile_id).all():
-        target = edge.to_profile
-        edges.append(
-            schemas.CareerPathEdge(
-                id=edge.id, profile_id=target.id, title=target.job_title,
-                grade=target.grade.code if target.grade else "", path_type=edge.path_type,
-                direction="outgoing", promotion_criteria=edge.promotion_criteria, readiness_level=edge.readiness_level,
-            )
-        )
+        t = edge.to_profile
+        edges.append(schemas.CareerPathEdge(id=edge.id, profile_id=t.id, title=t.job_title, grade=t.grade.code if t.grade else "",
+                                            path_type=edge.path_type, direction="outgoing", promotion_criteria=edge.promotion_criteria,
+                                            readiness_level=edge.readiness_level, auto=edge.auto))
     for edge in db.query(models.CareerPath).filter_by(to_profile_id=profile_id).all():
-        source = edge.from_profile
-        edges.append(
-            schemas.CareerPathEdge(
-                id=edge.id, profile_id=source.id, title=source.job_title,
-                grade=source.grade.code if source.grade else "", path_type=edge.path_type,
-                direction="incoming", promotion_criteria=edge.promotion_criteria, readiness_level=edge.readiness_level,
-            )
-        )
+        s = edge.from_profile
+        edges.append(schemas.CareerPathEdge(id=edge.id, profile_id=s.id, title=s.job_title, grade=s.grade.code if s.grade else "",
+                                            path_type=edge.path_type, direction="incoming", promotion_criteria=edge.promotion_criteria,
+                                            readiness_level=edge.readiness_level, auto=edge.auto))
     return edges
 
 
 @router.post("/{profile_id}/career-path", status_code=201)
 def add_career_edge(profile_id: int, payload: schemas.CareerPathIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    write_allowed(user)
     load_profile(db, profile_id)
     load_profile(db, payload.to_profile_id)
-    db.add(models.CareerPath(from_profile_id=profile_id, **payload.model_dump()))
+    if payload.to_profile_id == profile_id:
+        raise HTTPException(422, "A role cannot lead to itself")
+    if payload.path_type not in ("next", "lateral"):
+        raise HTTPException(422, "path_type must be 'next' or 'lateral'")
+    if db.query(models.CareerPath).filter_by(from_profile_id=profile_id, to_profile_id=payload.to_profile_id, path_type=payload.path_type).first():
+        raise HTTPException(409, "That career step already exists")
+    db.add(models.CareerPath(from_profile_id=profile_id, auto=False, **payload.model_dump()))
     audit(db, user.username, "career_edge", "profile", profile_id, {"to": payload.to_profile_id})
     db.commit()
     return {"ok": True}
 
 
-# ---------------------------------------------------------------- workflow
+@router.delete("/career-path/{edge_id}", status_code=204)
+def delete_career_edge(edge_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    write_allowed(user)
+    edge = db.get(models.CareerPath, edge_id)
+    if not edge:
+        raise HTTPException(404, "Career step not found")
+    db.delete(edge)
+    audit(db, user.username, "delete_career_edge", "profile", edge.from_profile_id)
+    db.commit()
+
+
+# ------------------------------------------------------------- translations
+@router.get("/{profile_id}/translations")
+def list_translations(profile_id: int, db: Session = Depends(get_db)):
+    load_profile(db, profile_id)
+    return [{"language": t.language, "fields": t.fields, "updated_by": t.updated_by, "updated_at": t.updated_at}
+            for t in db.query(models.ProfileTranslation).filter_by(profile_id=profile_id).order_by(models.ProfileTranslation.language)]
+
+
+@router.put("/{profile_id}/translations/{lang}")
+def save_translation(profile_id: int, lang: str, payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    write_allowed(user)
+    profile = load_profile(db, profile_id)
+    lang = lang.lower()[:16]
+    if lang == profile.language:
+        raise HTTPException(422, "That is the profile's original language")
+    allowed = set(TEXT_FIELDS) | {"job_title"}
+    fields = {k: str(v) for k, v in (payload.get("fields") or {}).items() if k in allowed}
+    row = db.query(models.ProfileTranslation).filter_by(profile_id=profile_id, language=lang).first()
+    if row is None:
+        row = models.ProfileTranslation(profile_id=profile_id, language=lang)
+        db.add(row)
+    row.fields = fields
+    row.updated_by = user.username
+    audit(db, user.username, "translation", "profile", profile_id, {"lang": lang})
+    db.commit()
+    return {"language": lang, "fields": fields}
+
+
+@router.delete("/{profile_id}/translations/{lang}", status_code=204)
+def delete_translation(profile_id: int, lang: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    write_allowed(user)
+    row = db.query(models.ProfileTranslation).filter_by(profile_id=profile_id, language=lang.lower()).first()
+    if row:
+        db.delete(row)
+        db.commit()
+
+
+@router.post("/{profile_id}/translations/{lang}/auto")
+def auto_translate(profile_id: int, lang: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    """AI translation of every non-empty text field (needs the generative provider)."""
+    write_allowed(user)
+    if not ai_service.anthropic_available():
+        raise HTTPException(400, "Automatic translation needs the generative AI provider (JPMS_ANTHROPIC_API_KEY). You can enter the translation by hand.")
+    profile = load_profile(db, profile_id)
+    source = {f: getattr(profile, f) for f in ["job_title", *TEXT_FIELDS] if getattr(profile, f)}
+    try:
+        raw = ai_service.call_anthropic(
+            "You translate job profile text. Return ONLY a JSON object with the same keys and translated string values.",
+            f"Translate every value to the language with code '{lang}'. Preserve line breaks and numbering.\n{json.dumps(source, ensure_ascii=False)}",
+            max_tokens=4000)
+        translated = ai_service._parse_json(raw)
+        if not isinstance(translated, dict):
+            raise ValueError("unexpected response")
+    except Exception as exc:
+        raise HTTPException(502, f"Translation failed: {type(exc).__name__}")
+    return {"language": lang, "fields": {k: str(v) for k, v in translated.items() if k in source}}
+
+
+# ----------------------------------------------------------- change requests
+@router.get("/{profile_id}/change-requests", response_model=list[schemas.ChangeRequestOut])
+def profile_change_requests(profile_id: int, db: Session = Depends(get_db)):
+    return db.query(models.ChangeRequest).filter_by(profile_id=profile_id).order_by(models.ChangeRequest.id.desc()).all()
+
+
+@router.post("/{profile_id}/change-requests", response_model=schemas.ChangeRequestOut, status_code=201)
+def suggest_change(profile_id: int, payload: schemas.ChangeRequestIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Any signed-in user can suggest a change; HR triages it."""
+    write_allowed(user)
+    profile = load_profile(db, profile_id)
+    req = models.ChangeRequest(profile_id=profile_id, requested_by=user.username, section=payload.section,
+                               proposed_text=payload.proposed_text, rationale=payload.rationale)
+    db.add(req)
+    notif.notify_role(db, "hr", "employee_request", f"{user.username} suggested a change to '{profile.job_title}'" + (f" ({payload.section})" if payload.section else ""), profile.id)
+    notif.emit_event(db, "change_request.created", f"{user.username} suggested a change to '{profile.job_title}'", {"profile_id": profile_id})
+    audit(db, user.username, "change_request", "profile", profile_id)
+    db.commit()
+    return req
+
+
+# ------------------------------------------------------------- job evaluation
+@router.get("/{profile_id}/evaluation")
+def get_evaluation(profile_id: int, db: Session = Depends(get_db)):
+    profile = load_profile(db, profile_id)
+    return {"scale": get_setting(db, "evaluation"), "evaluation": profile.evaluation or {}}
+
+
+@router.put("/{profile_id}/evaluation")
+def save_evaluation(profile_id: int, payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    """Factor-based job evaluation: weighted score (1-5) -> suggested grade."""
+    write_allowed(user)
+    profile = load_profile(db, profile_id)
+    scale = get_setting(db, "evaluation")
+    scores = payload.get("scores") or {}
+    weighted = 0.0
+    clean_scores = {}
+    for factor in scale["factors"]:
+        try:
+            value = float(scores.get(factor["key"]))
+        except (TypeError, ValueError):
+            raise HTTPException(422, f"Score for '{factor['label']}' is required (1-5)")
+        if not 1 <= value <= 5:
+            raise HTTPException(422, f"Score for '{factor['label']}' must be between 1 and 5")
+        clean_scores[factor["key"]] = value
+        weighted += value * factor["weight"]
+    weighted = round(weighted / (sum(f["weight"] for f in scale["factors"]) or 1), 2)
+    suggested = next((b["grade"] for b in scale["bands"] if weighted <= b["max"]), scale["bands"][-1]["grade"])
+    profile.evaluation = {"scores": clean_scores, "weighted": weighted, "suggested_grade": suggested,
+                          "notes": str(payload.get("notes", "")), "evaluated_by": user.username, "at": models.utcnow().isoformat()}
+    audit(db, user.username, "evaluation", "profile", profile_id, {"weighted": weighted, "grade": suggested})
+    db.commit()
+    return profile.evaluation
+
+
+# ----------------------------------------------------------------- workflow
 @router.get("/{profile_id}/workflow", response_model=list[schemas.WorkflowEventOut])
 def workflow_history(profile_id: int, db: Session = Depends(get_db)):
     load_profile(db, profile_id)
-    return (
-        db.query(models.WorkflowEvent)
-        .filter_by(profile_id=profile_id)
-        .order_by(models.WorkflowEvent.created_at.desc())
-        .all()
-    )
+    return db.query(models.WorkflowEvent).filter_by(profile_id=profile_id).order_by(models.WorkflowEvent.created_at.desc(), models.WorkflowEvent.id.desc()).all()
+
+
+@router.get("/{profile_id}/workflow/options")
+def workflow_options(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Which actions the current user may take right now (drives the UI buttons)."""
+    profile = load_profile(db, profile_id)
+    cfg = get_setting(db, "workflow")
+    actions = []
+    for action in ("submit", "approve", "reject", "withdraw", "archive", "restore", "force_publish"):
+        try:
+            target, min_role, needs_sig = wf.plan(cfg, profile.status, action)
+        except HTTPException:
+            continue
+        allowed = (user.at_least("hr") or profile.created_by == user.username) if action == "withdraw" else user.at_least(min_role)
+        if user.via == "api_key" and user.role == "employee":
+            allowed = False
+        if allowed:
+            actions.append({"action": action, "target": target, "needs_signature": needs_sig})
+    return {"status": profile.status, "actions": actions, "stages": [s for s in cfg["stages"]]}
 
 
 @router.post("/{profile_id}/workflow", response_model=schemas.ProfileDetail)
-def workflow_action(
-    profile_id: int,
-    payload: schemas.WorkflowAction,
-    db: Session = Depends(get_db),
-    user: CurrentUser = Depends(get_current_user),
-):
+def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    write_allowed(user)
     profile = load_profile(db, profile_id)
     action = payload.action
+    comment = payload.comment.strip()
 
     if action == "comment":
-        db.add(models.WorkflowEvent(profile_id=profile.id, event_type="comment", actor=user.username, actor_role=user.role, comment=payload.comment))
+        if not comment:
+            raise HTTPException(422, "Comment is empty")
+        db.add(models.WorkflowEvent(profile_id=profile.id, event_type="comment", actor=user.username, actor_role=user.role, comment=comment))
+        _notify_owner(db, profile, "workflow_comment", f"{user.username} commented on '{profile.job_title}'", exclude=user.username)
         db.commit()
-        return load_profile(db, profile_id)
+        return detail(load_profile(db, profile_id))
 
-    from ..security import ROLE_RANK
+    cfg = get_setting(db, "workflow")
+    target, min_role, needs_sig = wf.plan(cfg, profile.status, action)
+    if action == "withdraw":
+        if not (user.at_least("hr") or profile.created_by == user.username):
+            raise HTTPException(403, "Only the author or HR can withdraw a profile from review")
+    elif not user.at_least(min_role):
+        raise HTTPException(403, f"'{action}' at '{profile.status}' requires role '{min_role}' or higher")
+    if action in ("reject", "force_publish") and not comment:
+        raise HTTPException(422, "A comment is required for this action")
+    if action == "submit":
+        check = completeness(db, profile)
+        if not check["ok"]:
+            raise HTTPException(422, {"message": "The profile is not ready for approval", "issues": check["blocking"]})
 
-    if ROLE_RANK.get(user.role, -1) < ROLE_RANK[wf.minimum_role(action)]:
-        raise HTTPException(403, f"Action '{action}' requires role '{wf.minimum_role(action)}' or higher")
+    signature = ""
+    wants_signature = needs_sig or bool(payload.password)
+    if wants_signature:
+        if user.via == "api_key":
+            raise HTTPException(403, "API keys cannot sign profiles")
+        row = db.get(models.User, user.user_id) if user.user_id else None
+        if row is not None and row.password_hash:
+            from ..security import verify_password
 
-    target = wf.next_state(action, profile.status)
-    if not target:
-        raise HTTPException(400, f"Action '{action}' is not allowed from state '{profile.status}'")
+            if not payload.password or not verify_password(payload.password, row.password_hash):
+                raise HTTPException(403, "Digital signature failed: re-enter your password to sign")
+        signature = content_hash(profile)
 
-    event_type = "signature" if payload.signature else ("change_request" if action == "request_change" else "transition")
-    db.add(
-        models.WorkflowEvent(
-            profile_id=profile.id, event_type=event_type, from_state=profile.status, to_state=target,
-            actor=user.username, actor_role=user.role, comment=payload.comment, signature=payload.signature,
-        )
-    )
     previous = profile.status
+    db.add(models.WorkflowEvent(profile_id=profile.id, event_type="signature" if signature else "transition", from_state=previous,
+                                to_state=target, actor=user.username, actor_role=user.role, comment=comment, signature=signature))
     profile.status = target
-    if target == "Published":
-        from datetime import datetime, timedelta
-
-        profile.approved_date = datetime.utcnow()
-        profile.next_review_date = datetime.utcnow() + timedelta(days=365 * 2)
+    if target == "Archived":
+        profile.is_active = False
+    elif action == "restore":
         profile.is_active = True
-        snapshot(db, profile, user.username, f"Published ({payload.comment or 'approved'})")
-    notify(db, "hr", "workflow_assigned" if action == "submit" else "approval_pending",
-           f"'{profile.job_title}' moved {previous} → {target} by {user.username}", profile.id)
+    if target == "Published":
+        profile.is_active = True
+        profile.approved_date = models.utcnow()
+        profile.next_review_date = models.utcnow() + timedelta(days=30 * int(cfg.get("review_cycle_months", 24)))
+    db.flush()
+    if target == "Published":
+        snapshot(db, profile, user.username, f"Published{(': ' + comment) if comment else ''}")
+
+    title = profile.job_title
+    if target in wf.all_stages(cfg):
+        stage_min = wf.stage_role(cfg, target)
+        kind = "manager_review" if stage_min == "manager" else "approval_pending"
+        notif.notify_role(db, stage_min, kind, f"'{title}' is waiting for your review at '{target}'", profile.id, exclude=user.username)
+    if action == "reject":
+        _notify_owner(db, profile, "profile_rejected", f"'{title}' was returned to Draft by {user.username}: {comment}", exclude=user.username)
+    if target == "Published":
+        _notify_owner(db, profile, "profile_published", f"'{title}' was published", exclude=user.username)
+        notif.notify_role(db, "hr", "profile_published", f"'{title}' was published", profile.id, exclude=user.username)
+    event_name = {"submit": "profile.submitted", "approve": "profile.approved", "reject": "profile.rejected", "archive": "profile.archived"}.get(action)
+    if target == "Published":
+        event_name = "profile.published"
+    if event_name:
+        notif.emit_event(db, event_name, f"'{title}': {previous} -> {target} ({user.username})", {"id": profile.id, "from": previous, "to": target})
     audit(db, user.username, f"workflow:{action}", "profile", profile.id, {"from": previous, "to": target})
     db.commit()
-    return load_profile(db, profile_id)
+    INDEX.dirty = True
+    return detail(load_profile(db, profile_id))

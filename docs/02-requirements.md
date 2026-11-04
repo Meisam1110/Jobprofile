@@ -7,7 +7,7 @@
 - Version history — every save creates an immutable snapshot with change note and author
 - Duplicate detection (similarity scan across active profiles)
 - Templates: any profile can be duplicated as a starting point ("Use as template")
-- Bulk import from Excel (master-workbook format), idempotent re-import (updates, never duplicates)
+- Bulk import from Excel/CSV (flexible column headers), idempotent re-import (updates, never duplicates)
 - API import (REST); blank Excel import template downloadable
 - Multi-language field on profiles; AI-assisted translation
 - Full-text search across all template sections + competency names; semantic (TF-IDF) fallback; autocomplete
@@ -114,7 +114,7 @@ full lifecycle, imports, reports, workflow management.
 | Attribute | Requirement | v1 implementation |
 |---|---|---|
 | Scale | 10,000+ profiles | Paginated queries + indexed columns; TF-IDF index ~O(n) memory; OpenSearch adapter path documented |
-| Performance | List/filter < 500 ms; search < 1 s | Verified on 1,446 profiles (list ~50 ms, semantic search ~150 ms warm) |
+| Performance | List/filter < 500 ms; search < 1 s | Measured on a ~1,500-profile library (list ~50 ms, semantic search ~150 ms warm) |
 | Availability | Standard business SLA | Stateless API → horizontal scaling behind a load balancer |
 | Security | RBAC, audited writes, signed tokens | HMAC tokens; role checks server-side; audit log; SSO/Entra swap-in documented |
 | Data integrity | No silent overwrites | Versions are immutable snapshots; workflow transitions validated server-side |

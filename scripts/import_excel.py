@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""CLI: import the Irancell master workbook into the application database.
+"""CLI: bulk-import job profiles from an Excel workbook into the database.
+
+The application ships empty. Use this (or Import / Export in the UI) to load your
+own workbook. Column headers are matched by name, so the layout is flexible.
 
 Usage (from repo root):
-    python scripts/import_excel.py [path-to-workbook] [--limit N]
-Defaults to data/job_profiles_master.xlsm.
+    python scripts/import_excel.py path/to/workbook.xlsx [--limit N] [--actor NAME]
 """
 import argparse
 import sys
@@ -12,24 +14,30 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
-from app.database import Base, SessionLocal, engine  # noqa: E402
-from app.services.importer import import_workbook  # noqa: E402
+from app.database import SessionLocal, migrate  # noqa: E402
+from app.services import importer  # noqa: E402
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("workbook", nargs="?", default=str(Path(__file__).resolve().parent.parent / "data" / "job_profiles_master.xlsm"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("workbook")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--actor", default="cli-import")
     args = parser.parse_args()
 
-    Base.metadata.create_all(bind=engine)
+    migrate()
     db = SessionLocal()
     started = time.time()
     try:
-        stats = import_workbook(db, args.workbook, limit=args.limit)
+        records = importer.records_from_xlsx(Path(args.workbook).read_bytes())
+        if args.limit:
+            records = records[: args.limit]
+        stats = importer.import_records(db, records, actor=args.actor)
     finally:
         db.close()
     print(f"Imported in {time.time() - started:.1f}s: {stats}")
+    if stats.get("errors"):
+        print(f"{len(stats['errors'])} rows failed, first: {stats['errors'][:3]}")
 
 
 if __name__ == "__main__":

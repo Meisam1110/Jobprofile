@@ -28,7 +28,7 @@
 └────────────────────────────────────────────────────────────────────┘
         ▲                                   ▲
         │ scripts/import_excel.py           │ /api/import/excel (upload)
-   data/job_profiles_master.xlsm      HR bulk uploads
+   your Excel workbook                HR bulk uploads
 ```
 
 Single-container deployment: the API serves the built frontend from `frontend/dist`.
@@ -100,7 +100,7 @@ profiles.
 | Performance | out | KPIs + performance standards per profile |
 | Compensation | out | Grade/band + authority matrix |
 | Org chart | in/out | `org_units` tree + `positions`; reporting lines on profiles |
-| Identity (Entra ID / AD) | in | Replace demo login with OIDC; map AD groups → roles |
+| Identity (Entra ID / AD) | in | OIDC bearer-token validation built in (`JPMS_OIDC_*`); IdP groups/roles → app roles |
 | Power BI | out | REST API + Excel export; direct DB read replica for large models |
 | Teams / Outlook | out | Notification webhooks (roadmap) |
 | Document mgmt | out | Word/PDF exports mirror the official template |
@@ -108,6 +108,6 @@ profiles.
 ## Performance notes
 
 - List queries are paginated + eager-load taxonomy joins (no N+1).
-- The similarity index builds lazily (~2 s for 1,446 profiles) and invalidates on writes.
-- Bulk import: 1,446 Word-derived rows parsed + normalized in ~27 s, committed in batches.
+- The similarity index builds lazily (~2 s for ~1,500 profiles) and invalidates on writes.
+- Bulk import: ~1,400 rows parsed + normalized in ~27 s, committed in batches.
 - SQLite WAL mode for dev concurrency; production Postgres removes the single-writer limit.

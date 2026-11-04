@@ -1,41 +1,48 @@
-"""Application configuration.
+"""Application configuration (environment variables, prefix JPMS_).
 
-Defaults run out-of-the-box on SQLite. For production point DATABASE_URL at
-PostgreSQL (postgresql+psycopg2://...) — the models are dialect-neutral.
+Defaults run out-of-the-box on SQLite. For production point JPMS_DATABASE_URL
+at PostgreSQL (postgresql+psycopg2://...) — the models are dialect-neutral.
 """
 from pathlib import Path
 
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-REPO_DIR = BASE_DIR.parent
-DATA_DIR = REPO_DIR / "data"
 
 
 class Settings(BaseSettings):
-    app_name: str = "Irancell Job Profile Management System"
+    model_config = SettingsConfigDict(env_prefix="JPMS_", env_file=".env", extra="ignore")
+
+    app_name: str = "Job Profile Management System"
     database_url: str = f"sqlite:///{BASE_DIR / 'jobprofile.db'}"
     cors_origins: list[str] = ["*"]
+    public_url: str = ""  # used for links in e-mails / webhooks, e.g. http://hr-server:8000
 
-    # AI provider — when unset, AI endpoints fall back to corpus-driven
-    # heuristics (similar-profile mining) so the app works offline.
+    # Generative AI — without a key the AI features run in corpus-mining mode.
     anthropic_api_key: str = ""
-    anthropic_model: str = "claude-sonnet-5"
+    anthropic_model: str = "claude-sonnet-5-5"
     anthropic_base_url: str = "https://api.anthropic.com"
 
-    # Demo auth secret (replace with SSO / Entra ID in production; see docs).
-    auth_secret: str = "change-me-in-production"
+    # Sessions. When empty a random secret is generated once and stored in the database.
+    auth_secret: str = ""
+    token_hours: int = 12
 
-    # Per-role demo passwords. The installer's server mode generates random
-    # ones; the defaults are only suitable for a single-user local install.
-    password_admin: str = "demo"
-    password_hr: str = "demo"
-    password_manager: str = "demo"
-    password_employee: str = "demo"
+    # Optional SSO: validate Microsoft Entra ID / any OIDC access tokens as bearer tokens.
+    oidc_issuer: str = ""  # e.g. https://login.microsoftonline.com/<tenant-id>/v2.0
+    oidc_audience: str = ""  # the API's application (client) id
+    oidc_role_claim: str = "roles"
+    oidc_role_map: str = "{}"  # JSON, e.g. {"JPMS-Admin": "admin", "JPMS-HR": "hr"}
 
-    class Config:
-        env_prefix = "JPMS_"
-        env_file = ".env"
+    # Optional e-mail notifications.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_tls: bool = True
+
+    scan_interval_hours: int = 24  # background review-due / expiry scan
+    max_upload_mb: int = 50
 
 
 settings = Settings()

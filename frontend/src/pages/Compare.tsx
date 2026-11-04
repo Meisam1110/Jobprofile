@@ -1,173 +1,85 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api } from "../api";
+import { get } from "../api";
+import { Empty, ErrorBox, ProfilePicker, Section, useAsync } from "../ui";
 
-interface CompareResult {
-  a: { id: number; job_title: string };
-  b: { id: number; job_title: string };
+interface Result {
+  a: { id: number; job_title: string }; b: { id: number; job_title: string };
   fields: Record<string, { a: unknown; b: unknown; different: boolean }>;
   competencies: { only_a: string[]; only_b: string[]; shared: { name: string; a_level: string; b_level: string; different: boolean }[] };
-  responsibilities: { a: string[]; b: string[] };
-  kpis: { a: string[]; b: string[] };
+  skills: { only_a: string[]; only_b: string[]; shared: { name: string; a_level: number; b_level: number; different: boolean }[] };
+  responsibilities: { a: string[]; b: string[] }; kpis: { only_a: string[]; only_b: string[]; shared: string[] };
   qualifications: { a: { type: string; text: string }[]; b: { type: string; text: string }[] };
 }
-
-const FIELD_LABELS: Record<string, string> = {
-  job_title: "Job title", grade: "Level / Grade", location: "Location", reports_to: "Reports to",
-  direct_reports: "Subordinates", mission: "Mission", context: "Context", authorities_text: "Authorities",
-  education_text: "Education", experience_text: "Experience", trainings_text: "Trainings",
-  working_conditions: "Working conditions", performance_standards: "Performance standards", status: "Status",
-};
-
-function ProfilePicker({ label, value, onChange }: { label: string; value: string; onChange: (id: string) => void }) {
-  const [q, setQ] = useState("");
-  const [hits, setHits] = useState<{ id: number; job_title: string }[]>([]);
-  const [selected, setSelected] = useState("");
-  useEffect(() => {
-    if (q.length < 2) return setHits([]);
-    const t = setTimeout(() => {
-      api<{ id: number; job_title: string }[]>(`/api/search/autocomplete?q=${encodeURIComponent(q)}`).then(setHits).catch(() => {});
-    }, 200);
-    return () => clearTimeout(t);
-  }, [q]);
-  useEffect(() => {
-    if (value && !selected) {
-      api<{ job_title: string }>(`/api/profiles/${value}`).then((p) => setSelected(p.job_title)).catch(() => {});
-    }
-  }, [value, selected]);
-  return (
-    <div className="relative flex-1">
-      <label className="label">{label}</label>
-      <input
-        className="input"
-        placeholder="Search a job profile…"
-        value={q || selected}
-        onChange={(e) => { setQ(e.target.value); setSelected(""); }}
-      />
-      {hits.length > 0 && (
-        <div className="absolute z-10 mt-1 w-full overflow-hidden rounded-lg border border-black/10 bg-white shadow-lg">
-          {hits.map((h) => (
-            <button
-              key={h.id}
-              type="button"
-              className="block w-full px-3 py-2 text-left text-sm hover:bg-plane"
-              onClick={() => { onChange(String(h.id)); setSelected(h.job_title); setQ(""); setHits([]); }}
-            >
-              {h.job_title}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
+const LABELS: Record<string, string> = { job_title: "Job title", job_code: "Job code", grade: "Level / grade", location: "Location", reports_to: "Reports to", direct_reports: "Subordinates", mission: "Mission", context: "Context", authorities_text: "Authorities", education_text: "Education", experience_text: "Experience", trainings_text: "Trainings", working_conditions: "Working conditions", performance_standards: "Performance standards", status: "Status" };
+const show = (v: unknown) => (v === null || v === undefined || v === "" ? "—" : String(v));
 
 export default function Compare() {
   const [params, setParams] = useSearchParams();
-  const a = params.get("a") ?? "";
-  const b = params.get("b") ?? "";
-  const [result, setResult] = useState<CompareResult | null>(null);
-  const [error, setError] = useState("");
+  const a = params.get("a") ?? "", b = params.get("b") ?? "";
   const [showSame, setShowSame] = useState(false);
+  const result = useAsync(() => (a && b ? get<Result>("/api/compare", { a, b }) : Promise.resolve(null)), [a, b]);
+  const names = useAsync(async () => ({ a: a ? (await get<{ job_title: string }>(`/api/profiles/${a}`)).job_title : "", b: b ? (await get<{ job_title: string }>(`/api/profiles/${b}`)).job_title : "" }), [a, b]);
+  const pick = (key: "a" | "b") => (p: { id: number }) => { const n = new URLSearchParams(params); n.set(key, String(p.id)); setParams(n); };
+  const r = result.data;
 
-  useEffect(() => {
-    if (a && b) {
-      api<CompareResult>(`/api/compare?a=${a}&b=${b}`).then((r) => { setResult(r); setError(""); }).catch((e) => setError(e.message));
-    } else {
-      setResult(null);
-    }
-  }, [a, b]);
+  function downloadCsv() {
+    if (!r) return;
+    const rows: string[][] = [["Section", "Item", r.a.job_title, r.b.job_title]];
+    Object.entries(r.fields).filter(([, v]) => v.different).forEach(([k, v]) => rows.push(["Field", LABELS[k] ?? k, show(v.a), show(v.b)]));
+    r.competencies.only_a.forEach((c) => rows.push(["Competency", c, "required", "—"])); r.competencies.only_b.forEach((c) => rows.push(["Competency", c, "—", "required"]));
+    r.competencies.shared.filter((c) => c.different).forEach((c) => rows.push(["Competency level", c.name, c.a_level, c.b_level]));
+    r.skills.only_a.forEach((c) => rows.push(["Skill", c, "yes", "—"])); r.skills.only_b.forEach((c) => rows.push(["Skill", c, "—", "yes"]));
+    r.kpis.only_a.forEach((c) => rows.push(["KPI", c, "yes", "—"])); r.kpis.only_b.forEach((c) => rows.push(["KPI", c, "—", "yes"]));
+    const csv = rows.map((row) => row.map((c) => `"${String(c).replaceAll('"', '""')}"`).join(",")).join("\r\n");
+    const url = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a"); link.href = url; link.download = "profile-comparison.csv"; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-bold">Comparison Engine</h1>
-        <p className="text-sm text-ink-muted">Put two job profiles side by side — differences are highlighted.</p>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div><h1 className="text-xl font-bold">Compare profiles</h1><p className="text-sm text-ink-muted">Put two roles side by side; differences are highlighted.</p></div>
+        {r && <div className="no-print flex gap-2"><button className="btn-ghost" onClick={downloadCsv}>Download differences (CSV)</button><button className="btn-ghost" onClick={() => window.print()}>Print / save as PDF</button></div>}
       </div>
-      <div className="card flex flex-wrap gap-4 p-4">
-        <ProfilePicker label="Profile A" value={a} onChange={(id) => setParams((p) => { p.set("a", id); return p; })} />
-        <ProfilePicker label="Profile B" value={b} onChange={(id) => setParams((p) => { p.set("b", id); return p; })} />
-        <label className="mt-5 flex items-center gap-2 text-sm text-ink-secondary">
-          <input type="checkbox" checked={showSame} onChange={(e) => setShowSame(e.target.checked)} />
-          Show identical fields
-        </label>
+      <div className="card no-print flex flex-wrap items-end gap-4 p-4">
+        <div className="min-w-64 flex-1"><ProfilePicker label="Profile A" selectedLabel={names.data?.a} onPick={pick("a")} /></div>
+        <div className="min-w-64 flex-1"><ProfilePicker label="Profile B" selectedLabel={names.data?.b} onPick={pick("b")} /></div>
+        <label className="flex items-center gap-2 pb-2 text-sm text-ink-secondary"><input type="checkbox" checked={showSame} onChange={(e) => setShowSame(e.target.checked)} /> Show identical fields</label>
       </div>
-      {error && <div className="card p-4 text-status-critical">{error}</div>}
-      {result && (
+      <ErrorBox message={result.error} />
+      {!r && !result.error && <Empty title="Select two profiles to compare" />}
+      {r && (
         <>
           <div className="card overflow-hidden">
             <table className="w-full text-sm">
-              <thead className="bg-plane text-left text-xs uppercase text-ink-muted">
-                <tr>
-                  <th className="w-40 px-4 py-2">Field</th>
-                  <th className="px-4 py-2"><Link className="hover:underline" to={`/profiles/${result.a.id}`}>{result.a.job_title}</Link></th>
-                  <th className="px-4 py-2"><Link className="hover:underline" to={`/profiles/${result.b.id}`}>{result.b.job_title}</Link></th>
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(result.fields)
-                  .filter(([, v]) => showSame || v.different)
-                  .map(([field, v]) => (
-                    <tr key={field} className={`border-t border-black/5 align-top ${v.different ? "bg-amber-50/60" : ""}`}>
-                      <td className="px-4 py-2 font-medium">
-                        {FIELD_LABELS[field] ?? field}
-                        {v.different && <span className="ml-1 text-xs text-amber-700">≠</span>}
-                      </td>
-                      <td className="whitespace-pre-wrap px-4 py-2 text-ink-secondary">{String(v.a ?? "—").slice(0, 600) || "—"}</td>
-                      <td className="whitespace-pre-wrap px-4 py-2 text-ink-secondary">{String(v.b ?? "—").slice(0, 600) || "—"}</td>
-                    </tr>
-                  ))}
-              </tbody>
+              <thead className="bg-plane"><tr><th className="th w-44">Field</th><th className="th"><Link className="hover:underline" to={`/profiles/${r.a.id}`}>{r.a.job_title}</Link></th><th className="th"><Link className="hover:underline" to={`/profiles/${r.b.id}`}>{r.b.job_title}</Link></th></tr></thead>
+              <tbody>{Object.entries(r.fields).filter(([, v]) => showSame || v.different).map(([k, v]) => (
+                <tr key={k} className={`border-t border-black/5 ${v.different ? "bg-amber-50/60" : ""}`}><td className="td font-medium">{LABELS[k] ?? k}{v.different && <span className="ml-1 text-xs text-amber-700">≠</span>}</td><td className="td whitespace-pre-wrap text-ink-secondary">{show(v.a).slice(0, 700)}</td><td className="td whitespace-pre-wrap text-ink-secondary">{show(v.b).slice(0, 700)}</td></tr>
+              ))}</tbody>
             </table>
+            {Object.values(r.fields).every((v) => !v.different) && !showSame && <p className="p-4 text-sm text-ink-muted">No field differences.</p>}
           </div>
-
           <div className="grid gap-4 lg:grid-cols-3">
-            <CompetencyList title={`Only in ${result.a.job_title}`} items={result.competencies.only_a} tone="a" />
-            <div className="card p-4">
-              <h3 className="mb-2 text-sm font-bold">Shared competencies ({result.competencies.shared.length})</h3>
-              <ul className="max-h-72 space-y-1 overflow-auto text-sm">
-                {result.competencies.shared.map((c) => (
-                  <li key={c.name} className={`flex justify-between gap-2 rounded px-2 py-1 ${c.different ? "bg-amber-50" : ""}`}>
-                    <span>{c.name}</span>
-                    <span className="whitespace-nowrap text-xs text-ink-muted">{c.a_level} / {c.b_level}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <CompetencyList title={`Only in ${result.b.job_title}`} items={result.competencies.only_b} tone="b" />
+            <ListCard title={`Competencies only in ${r.a.job_title}`} items={r.competencies.only_a} tone="bg-blue-50" />
+            <div className="card p-4"><h3 className="mb-2 text-sm font-bold">Shared competencies ({r.competencies.shared.length})</h3><ul className="max-h-72 space-y-1 overflow-auto text-sm">{r.competencies.shared.map((c) => <li key={c.name} className={`flex justify-between gap-2 rounded px-2 py-1 ${c.different ? "bg-amber-50" : ""}`}><span>{c.name}</span><span className="whitespace-nowrap text-xs text-ink-muted">{c.a_level || "—"} / {c.b_level || "—"}</span></li>)}{r.competencies.shared.length === 0 && <li className="text-ink-muted">None</li>}</ul></div>
+            <ListCard title={`Competencies only in ${r.b.job_title}`} items={r.competencies.only_b} tone="bg-emerald-50" />
           </div>
-
+          <div className="grid gap-4 lg:grid-cols-3">
+            <ListCard title="Skills only in A" items={r.skills.only_a} tone="bg-blue-50" />
+            <ListCard title="Shared KPIs" items={r.kpis.shared} tone="bg-plane" />
+            <ListCard title="Skills only in B" items={r.skills.only_b} tone="bg-emerald-50" />
+          </div>
           <div className="grid gap-4 lg:grid-cols-2">
-            <div className="card p-4">
-              <h3 className="mb-2 text-sm font-bold">Responsibilities — {result.a.job_title} ({result.responsibilities.a.length})</h3>
-              <ul className="max-h-80 list-disc space-y-1 overflow-auto pl-4 text-sm text-ink-secondary">
-                {result.responsibilities.a.map((r, i) => <li key={i}>{r}</li>)}
-              </ul>
-            </div>
-            <div className="card p-4">
-              <h3 className="mb-2 text-sm font-bold">Responsibilities — {result.b.job_title} ({result.responsibilities.b.length})</h3>
-              <ul className="max-h-80 list-disc space-y-1 overflow-auto pl-4 text-sm text-ink-secondary">
-                {result.responsibilities.b.map((r, i) => <li key={i}>{r}</li>)}
-              </ul>
-            </div>
+            <Section title={`Responsibilities — ${r.a.job_title} (${r.responsibilities.a.length})`}><ul className="max-h-80 list-disc space-y-1 overflow-auto pl-4 text-sm text-ink-secondary">{r.responsibilities.a.map((t, i) => <li key={i}>{t}</li>)}</ul></Section>
+            <Section title={`Responsibilities — ${r.b.job_title} (${r.responsibilities.b.length})`}><ul className="max-h-80 list-disc space-y-1 overflow-auto pl-4 text-sm text-ink-secondary">{r.responsibilities.b.map((t, i) => <li key={i}>{t}</li>)}</ul></Section>
           </div>
         </>
       )}
-      {!result && !error && <div className="card p-8 text-center text-sm text-ink-muted">Select two profiles to compare.</div>}
     </div>
   );
 }
 
-function CompetencyList({ title, items, tone }: { title: string; items: string[]; tone: "a" | "b" }) {
-  return (
-    <div className="card p-4">
-      <h3 className="mb-2 text-sm font-bold">{title} ({items.length})</h3>
-      <ul className="max-h-72 space-y-1 overflow-auto text-sm">
-        {items.map((c) => (
-          <li key={c} className={`rounded px-2 py-1 ${tone === "a" ? "bg-blue-50" : "bg-emerald-50"}`}>{c}</li>
-        ))}
-        {items.length === 0 && <li className="text-ink-muted">None</li>}
-      </ul>
-    </div>
-  );
+function ListCard({ title, items, tone }: { title: string; items: string[]; tone: string }) {
+  return <div className="card p-4"><h3 className="mb-2 text-sm font-bold">{title} ({items.length})</h3><ul className="max-h-72 space-y-1 overflow-auto text-sm">{items.map((c) => <li key={c} className={`rounded px-2 py-1 ${tone}`}>{c}</li>)}{items.length === 0 && <li className="text-ink-muted">None</li>}</ul></div>;
 }

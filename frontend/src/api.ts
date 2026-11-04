@@ -1,91 +1,142 @@
-/** API client + shared types. Token persisted in localStorage. */
+/** API client: bearer-token auth, readable errors, authenticated downloads. */
+import { Session, UserRecord } from "./types";
 
-export interface Grade { id: number; code: string; rank: number; band: string }
-export interface NamedRef { id: number; name: string }
-export interface ProfileSummary {
-  id: number; job_title: string; job_code: string; location: string;
-  reports_to: string; direct_reports: number; status: string; is_active: boolean;
-  version: number; updated_at: string; approved_date: string | null;
-  grade: Grade | null; role_family: NamedRef | null; job_family: NamedRef | null;
-  division: NamedRef | null; department: NamedRef | null;
-}
-export interface Responsibility { id?: number; text: string; pct_time: number | null; frequency: string; key_tasks: string; deliverables: string; decision_authority: string; sort_order: number }
-export interface KPI { id?: number; name: string; kpi_type: string; weight: number | null; owner: string; formula: string; measurement_method: string }
-export interface ProfileCompetency { id: number; competency: { id: number; name: string; comp_type: string; category: string }; required_level: string; desired_level: string; importance: string; assessment_method: string }
-export interface ProfileSkill { id: number; skill: { id: number; name: string; category: string }; requirement: string; level: number }
-export interface Qualification { id?: number; qual_type: string; text: string; mandatory: boolean }
-export interface ProfileDetail extends ProfileSummary {
-  position_code: string; sub_family: string; band: string; org_level: string;
-  employment_type: string; job_category: string; language: string;
-  mission: string; context: string; business_value: string; success_definition: string;
-  responsibilities_text: string; collaboration_text: string; authorities_text: string;
-  education_text: string; experience_text: string; trainings_text: string;
-  behavioral_text: string; working_conditions: string; performance_standards: string;
-  collaboration: Record<string, string>; authority_matrix: unknown[];
-  success_profile: Record<string, unknown>; work_conditions: Record<string, unknown>;
-  signoff: Record<string, string>; custom_fields: Record<string, unknown>;
-  document_version: string; source_file: string; created_at: string;
-  responsibilities: Responsibility[]; kpis: KPI[];
-  profile_competencies: ProfileCompetency[]; profile_skills: ProfileSkill[];
-  qualifications: Qualification[];
-}
-export interface Paged<T> { total: number; page: number; page_size: number; items: T[] }
-export interface Taxonomy {
-  grades: Grade[]; divisions: (NamedRef & { code: string })[]; role_families: NamedRef[];
-  job_families: NamedRef[]; statuses: string[]; competency_types: string[]; competency_levels: string[];
-}
-export interface User { token: string; username: string; full_name: string; role: string }
-export interface WorkflowEvent { id: number; event_type: string; from_state: string; to_state: string; actor: string; actor_role: string; comment: string; created_at: string }
-export interface Version { id: number; version_no: number; change_note: string; changed_by: string; created_at: string }
-export interface CareerEdge { id: number; profile_id: number; title: string; grade: string; path_type: string; direction: string; promotion_criteria: string; readiness_level: string }
-export interface Notification { id: number; notif_type: string; message: string; profile_id: number | null; is_read: boolean; created_at: string }
-export interface SearchHit { id: number; job_title: string; location: string; status: string; grade: string; match: string }
+const KEY = "jpms_session";
 
-const TOKEN_KEY = "jpms_user";
-
-export function currentUser(): User | null {
-  const raw = localStorage.getItem(TOKEN_KEY);
-  return raw ? (JSON.parse(raw) as User) : null;
-}
-export function setUser(user: User | null) {
-  if (user) localStorage.setItem(TOKEN_KEY, JSON.stringify(user));
-  else localStorage.removeItem(TOKEN_KEY);
-}
-
-export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const user = currentUser();
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(options.headers as Record<string, string> | undefined),
-  };
-  if (user) headers["Authorization"] = `Bearer ${user.token}`;
-  const response = await fetch(path, { ...options, headers });
-  if (!response.ok) {
-    let detail = response.statusText;
-    try {
-      const body = await response.json();
-      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail ?? body);
-    } catch { /* keep statusText */ }
-    throw new Error(detail);
+export function getSession(): Session | null {
+  try {
+    const raw = localStorage.getItem(KEY);
+    return raw ? (JSON.parse(raw) as Session) : null;
+  } catch {
+    return null;
   }
-  return response.json() as Promise<T>;
+}
+export function setSession(session: Session | null) {
+  if (session) localStorage.setItem(KEY, JSON.stringify(session));
+  else localStorage.removeItem(KEY);
+}
+export function currentUser(): UserRecord | null {
+  return getSession()?.user ?? null;
 }
 
-export function exportUrl(profileId: number, fmt: string): string {
-  return `/api/profiles/${profileId}/export?fmt=${fmt}`;
+export class ApiError extends Error {
+  status: number;
+  detail: unknown;
+  constructor(status: number, detail: unknown) {
+    super(formatDetail(detail) || `Request failed (${status})`);
+    this.status = status;
+    this.detail = detail;
+  }
 }
+
+/** Turn whatever the server returned into a sentence a person can read. */
+export function formatDetail(detail: unknown): string {
+  if (!detail) return "";
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail.map((d) => (typeof d === "object" && d && "msg" in d ? `${(d as { loc?: string[] }).loc?.slice(1).join(".") ?? ""} ${(d as { msg: string }).msg}`.trim() : String(d))).join("; ");
+  }
+  if (typeof detail === "object") {
+    const d = detail as { message?: string; issues?: string[]; duplicates?: { job_title: string }[] };
+    const parts = [d.message ?? ""];
+    if (d.issues?.length) parts.push(d.issues.join("; "));
+    if (d.duplicates?.length) parts.push(`Existing: ${d.duplicates.map((x) => x.job_title).join(", ")}`);
+    return parts.filter(Boolean).join(" - ");
+  }
+  return String(detail);
+}
+
+export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function authHeaders(): Record<string, string> {
+  const s = getSession();
+  return s ? { Authorization: `Bearer ${s.token}` } : {};
+}
+
+async function handle(res: Response, path: string): Promise<Response> {
+  if (res.ok) return res;
+  let detail: unknown = res.statusText;
+  try {
+    const body = await res.json();
+    detail = body.detail ?? body;
+  } catch {
+    /* keep statusText */
+  }
+  if (res.status === 401 && getSession() && !path.startsWith("/api/auth/login")) {
+    setSession(null);
+    window.dispatchEvent(new Event("jp-auth-expired"));
+  }
+  throw new ApiError(res.status, detail);
+}
+
+type Query = Record<string, string | number | boolean | undefined | null>;
+export function qs(query?: Query): string {
+  if (!query) return "";
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; query?: Query } = {}): Promise<T> {
+  const url = path + qs(opts.query);
+  const isForm = opts.body instanceof FormData;
+  const res = await handle(
+    await fetch(url, {
+      method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
+      headers: { ...(isForm ? {} : { "content-type": "application/json" }), ...authHeaders() },
+      body: opts.body === undefined ? undefined : isForm ? (opts.body as FormData) : JSON.stringify(opts.body),
+    }),
+    path,
+  );
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const get = <T,>(path: string, query?: Query) => api<T>(path, { query });
+export const post = <T,>(path: string, body?: unknown, query?: Query) => api<T>(path, { method: "POST", body: body ?? {}, query });
+export const put = <T,>(path: string, body: unknown) => api<T>(path, { method: "PUT", body });
+export const patch = <T,>(path: string, body: unknown) => api<T>(path, { method: "PATCH", body });
+export const del = (path: string) => api<void>(path, { method: "DELETE" });
+
+export function upload<T>(path: string, file: File, fields: Record<string, string> = {}): Promise<T> {
+  const form = new FormData();
+  form.append("file", file);
+  for (const [k, v] of Object.entries(fields)) form.append(k, v);
+  return api<T>(path, { method: "POST", body: form });
+}
+
+/** Download a file from an authenticated endpoint (links can't carry the token). */
+export async function download(path: string, query?: Query, fallbackName = "download") {
+  const res = await handle(await fetch(path + qs(query), { headers: authHeaders() }), path);
+  const disposition = res.headers.get("content-disposition") ?? "";
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  const name = utf8 ? decodeURIComponent(utf8[1]) : plain ? plain[1] : fallbackName;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export const rank: Record<string, number> = { employee: 0, manager: 1, hr: 2, admin: 3 };
+export const atLeast = (role: string | undefined, min: string) => (rank[role ?? ""] ?? -1) >= rank[min];
 
 export const SERIES = ["#2a78d6", "#1baf7a", "#eda100", "#008300", "#4a3aa7", "#e34948"];
 export const SEQUENTIAL = ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#1c5cab", "#104281"];
 
-export const STATUS_COLORS: Record<string, string> = {
+export const STATUS_STYLE: Record<string, string> = {
   Draft: "bg-gray-200 text-gray-800",
-  "Under Review": "bg-amber-100 text-amber-900",
-  "HR Review": "bg-amber-100 text-amber-900",
-  "Business Review": "bg-amber-100 text-amber-900",
-  "Organization Design Review": "bg-amber-100 text-amber-900",
-  "Compensation Review": "bg-amber-100 text-amber-900",
-  "Executive Approval": "bg-blue-100 text-blue-900",
   Published: "bg-green-100 text-green-900",
   Archived: "bg-gray-100 text-gray-500",
+  "Executive Approval": "bg-blue-100 text-blue-900",
 };
+export const statusStyle = (s: string) => STATUS_STYLE[s] ?? "bg-amber-100 text-amber-900";
+
+export const fmtDate = (s?: string | null) => (s ? new Date(s.endsWith("Z") || s.includes("+") ? s : s + "Z").toLocaleDateString() : "—");
+export const fmtDateTime = (s?: string | null) => (s ? new Date(s.endsWith("Z") || s.includes("+") ? s : s + "Z").toLocaleString() : "—");

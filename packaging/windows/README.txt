@@ -14,25 +14,29 @@ INSTALL
        2  Server    - shared server. Installs for all users (administrator
                       permission), starts automatically when Windows boots,
                       opens port 8000 in Windows Firewall for Private and
-                      Domain networks, and creates random passwords.
+                      Domain networks.
                       Colleagues open  http://<this-computer-name>:8000
 
-  The database with all 1,446 job profiles is included - no import step.
+  The system installs EMPTY: no profiles, no people, no accounts.
+  The first time you open it, create the administrator account. Then use
+  Import / Export (or Administration > Data) to load your own Excel/CSV/Word
+  files. Administration > Data > "Remove all data" empties it again.
 
 USE
   Double-click the "Job Profiles" desktop icon. If the server is not running
   it is started for you, then your browser opens.
-  Personal install default logins: hr, manager, employee, admin - password: demo
+  Add users in Administration > Users (roles: employee, manager, HR, admin).
 
 SETTINGS
   Start menu > Job Profiles > Server settings (opens config.bat in Notepad).
-  There you can change the port, passwords and add an Anthropic API key to
+  There you can change the port, add single sign-on / e-mail (SMTP) settings and add an Anthropic API key to
   enable full generative AI. After editing, restart: run stop-server.bat in
   the install folder, then open the app again.
 
 UPGRADE
   Run the new Install.bat over the old install. Your database and settings
-  (userdata\ and config.bat) are kept.
+  (userdata\ and config.bat) are kept; the database is upgraded automatically.
+  Backup: Administration > Data > Back up database.
 
 UNINSTALL
   Settings > Apps > "Job Profile Management", or Start menu > Job Profiles >

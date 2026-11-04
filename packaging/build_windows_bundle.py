@@ -5,8 +5,8 @@ Produces dist-windows/JobProfile-Windows-Setup.zip containing:
   Install.bat + README.txt           the double-click installer
   payload/python/                    embeddable Python 3.11 for Windows, with every
                                      dependency pre-extracted (no pip, no internet)
-  payload/jpms/                      backend, built frontend, master workbook
-  payload/seed/jobprofile.db         database pre-loaded with all job profiles
+  payload/jpms/                      backend and built frontend (the app ships EMPTY:
+                                     no database, no profiles, no accounts)
   payload/*.bat|vbs|ps1|ico          launcher, shortcuts, uninstaller
 
 Requirements on the build machine: Python 3.11+ with pip, Node 20+ and internet.
@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -118,27 +117,7 @@ def copy_app(payload: Path, dist: Path) -> None:
     jpms = payload / "jpms"
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".env", "*.db", "*.db-*")
     shutil.copytree(ROOT / "backend" / "app", jpms / "backend" / "app", ignore=ignore)
-    data = jpms / "data"
-    data.mkdir(parents=True)
-    shutil.copy2(ROOT / "data" / "job_profiles_master.xlsm", data)
-    shutil.copy2(ROOT / "data" / "job_profile_template.docx", data)
     shutil.copytree(dist, jpms / "frontend" / "dist")
-
-
-def build_seed_db(payload: Path) -> None:
-    log("Pre-loading the database from the master workbook")
-    seed_dir = payload / "seed"
-    seed_dir.mkdir(parents=True)
-    db_path = seed_dir / "jobprofile.db"
-    env = {**os.environ, "JPMS_DATABASE_URL": f"sqlite:///{db_path.as_posix()}"}
-    run([sys.executable, str(ROOT / "scripts" / "import_excel.py")], env=env)
-    con = sqlite3.connect(db_path)
-    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    con.execute("PRAGMA journal_mode=DELETE")
-    con.execute("VACUUM")
-    con.close()
-    for extra in seed_dir.glob("jobprofile.db-*"):
-        extra.unlink()
 
 
 def make_icon(dest: Path) -> None:
@@ -172,7 +151,6 @@ def main() -> None:
 
     build_python_runtime(payload)
     copy_app(payload, build_frontend())
-    build_seed_db(payload)
     make_icon(payload / "jobprofile.ico")
 
     log("Adding launcher scripts")

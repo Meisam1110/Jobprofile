@@ -54,7 +54,6 @@ if errorlevel 8 goto copy_failed
 
 if not exist "%INSTALL%\userdata" mkdir "%INSTALL%\userdata"
 if not exist "%INSTALL%\logs" mkdir "%INSTALL%\logs"
-if not exist "%INSTALL%\userdata\jobprofile.db" copy /y "%INSTALL%\seed\jobprofile.db" "%INSTALL%\userdata\jobprofile.db" >nul
 > "%INSTALL%\install-mode.txt" echo %MODE%
 
 echo  [2/5] Writing settings...
@@ -71,14 +70,8 @@ for /f "delims=" %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%
 >> "%INSTALL%\config.bat" echo set "JPMS_AUTH_SECRET=%SECRET%"
 >> "%INSTALL%\config.bat" echo @rem Optional - enables full generative AI (drafting, rewriting, translation):
 >> "%INSTALL%\config.bat" echo @rem set "JPMS_ANTHROPIC_API_KEY=sk-ant-..."
-if /i not "%MODE%"=="server" goto config_done
-for /f "delims=" %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL%\new-secret.ps1" 10') do set "PW_ADMIN=%%i"
-for /f "delims=" %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL%\new-secret.ps1" 10') do set "PW_HR=%%i"
-for /f "delims=" %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL%\new-secret.ps1" 10') do set "PW_MGR=%%i"
->> "%INSTALL%\config.bat" echo set "JPMS_PASSWORD_ADMIN=%PW_ADMIN%"
->> "%INSTALL%\config.bat" echo set "JPMS_PASSWORD_HR=%PW_HR%"
->> "%INSTALL%\config.bat" echo set "JPMS_PASSWORD_MANAGER=%PW_MGR%"
->> "%INSTALL%\config.bat" echo @rem The "employee" login is read-only and keeps the password: demo
+>> "%INSTALL%\config.bat" echo @rem Optional - e-mail notifications: JPMS_SMTP_HOST, JPMS_SMTP_PORT, JPMS_SMTP_USER, JPMS_SMTP_PASSWORD, JPMS_SMTP_FROM
+>> "%INSTALL%\config.bat" echo @rem Optional - Microsoft Entra ID / OIDC sign-in: JPMS_OIDC_ISSUER, JPMS_OIDC_CLIENT_ID (see docs)
 :config_done
 
 echo  [3/5] Creating shortcuts and start-up entry...
@@ -124,21 +117,10 @@ echo    Open it from the "Job Profiles" icon on your Desktop,
 echo    or go to  http://localhost:8000
 if /i "%MODE%"=="server" echo    Colleagues on your network open  http://%COMPUTERNAME%:8000
 echo.
-if "%NEWCONFIG%"=="0" goto login_hint
-if /i "%MODE%"=="server" goto login_server
-echo    Sign in as  hr / admin / manager / employee   password: demo
-goto after_login
-:login_server
-echo    Sign in as:
-echo        admin     %PW_ADMIN%
-echo        hr        %PW_HR%
-echo        manager   %PW_MGR%
-echo        employee  demo  (read-only)
-echo    These are saved in %INSTALL%\config.bat - keep them private.
-goto after_login
-:login_hint
-echo    Existing settings and data were kept (see config.bat for passwords).
-:after_login
+echo    FIRST TIME: the page asks you to create the administrator
+echo    account (username + password you choose). There are no default
+echo    accounts and no data - import your profiles from the app.
+if "%NEWCONFIG%"=="0" echo    Existing settings and data were kept.
 echo.
 if /i not "%MODE%"=="server" start "" http://localhost:8000
 pause

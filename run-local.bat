@@ -1,6 +1,6 @@
 @echo off
 REM One-click local launcher for Windows: sets up Python + Node deps on first run,
-REM seeds the database from data\job_profiles_master.xlsm, builds the UI, starts the app.
+REM builds the UI and starts the app. The app starts EMPTY: create the admin account in the browser.
 setlocal
 cd /d "%~dp0"
 
@@ -15,11 +15,6 @@ call .venv\Scripts\activate.bat
 echo Installing backend dependencies...
 pip install -q -r backend\requirements.txt || goto :error
 
-if not exist backend\jobprofile.db (
-  echo Importing the master workbook ^(about 30 seconds^)...
-  python scripts\import_excel.py || goto :error
-)
-
 if not exist frontend\dist (
   echo Building the frontend...
   pushd frontend
@@ -29,7 +24,7 @@ if not exist frontend\dist (
 )
 
 echo.
-echo Starting at http://localhost:8000   (login: hr / demo)   -- Ctrl+C to stop
+echo Starting at http://localhost:8000   (first run: create the administrator)   -- Ctrl+C to stop
 start "" http://localhost:8000
 cd backend
 uvicorn app.main:app --port 8000

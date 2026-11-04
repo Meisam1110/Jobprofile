@@ -1,68 +1,55 @@
 # API Specification
 
-Base URL `/api`. JSON everywhere. Auth: `Authorization: Bearer <token>` from
-`/api/auth/login`; unauthenticated requests get read-only employee scope.
-Interactive OpenAPI docs at **`/docs`**.
+Base URL `/api`, JSON everywhere. Interactive OpenAPI docs: **`/docs`** (always the
+authoritative, current list — 100 operations).
 
-Roles: `employee < manager < hr < admin`. "Min role" below is enforced server-side.
+## Authentication
+- **Session token** — `POST /auth/login {username, password}` → `{token, role, full_name}`; send
+  `Authorization: Bearer <token>`. Tokens are HMAC-signed and expire (`JPMS_TOKEN_HOURS`).
+  Five failed logins per user/IP within five minutes are throttled (HTTP 429).
+- **First run** — `GET /auth/status` reports `initialized`; while no user exists,
+  `POST /auth/setup {username, full_name, password}` creates the administrator. After that the
+  endpoint is closed. There are **no default accounts**.
+- **API key** — `X-API-Key: jpms_…` (create under Administration → API keys; stored hashed, shown
+  once). A key carries a role; the default `employee` makes it **read-only**.
+- **OIDC / Entra ID** — with `JPMS_OIDC_ISSUER` + `JPMS_OIDC_AUDIENCE` set, bearer JWTs issued
+  by the IdP are validated (signature via JWKS, issuer, audience, expiry). The role comes from
+  the configured claim/`OIDC_ROLE_MAP`; an unmapped user is an employee.
 
-## Auth
-| Method | Path | Min role | Description |
-|---|---|---|---|
-| POST | `/auth/login` | — | `{username, password}` → `{token, role, full_name}` (demo users: admin/hr/manager/employee, password `demo`) |
-| GET | `/auth/me` | — | Current identity |
+Roles: `employee < manager < hr < admin`. Unless stated, **reads need any signed-in user,
+profile/org/import/taxonomy writes need HR, configuration, users, API keys, webhooks, backup,
+restore and reset need admin.** Workflow actions have their own per-stage role gates.
 
-## Taxonomy & lookups
-| GET | `/taxonomy` | — | Grades, divisions, role families, job families, statuses, competency types/levels (drives all UI facets) |
-| GET | `/competencies?q=&comp_type=&limit=` | — | Competency catalog search |
+## Endpoints (grouped)
 
-## Profiles
-| Method | Path | Min role | Description |
-|---|---|---|---|
-| GET | `/profiles` | — | Paged list. Filters: `q, status, grade, division, department, role_family, job_family, active, sort, page, page_size` |
-| GET | `/profiles/{id}` | — | Full detail: all template sections + responsibilities, KPIs, competencies, skills, qualifications |
-| POST | `/profiles` | hr | Create. Body: `ProfileCreate` (scalar fields + `grade_code`, `division`… names + child lists). Snapshots v1 |
-| PUT | `/profiles/{id}` | hr | Update (partial); child lists replace when provided; snapshots a new version with `change_note` |
-| POST | `/profiles/{id}/duplicate` | hr | Clone as Draft "(Copy)" — the job-template mechanism |
-| DELETE | `/profiles/{id}` | hr | Soft delete (inactive + Archived) |
-| GET | `/profiles/{id}/versions` | — | Version list |
-| GET | `/profiles/{id}/versions/{no}` | — | Full snapshot of a version |
-| GET | `/profiles/{id}/career-path` | — | Incoming/outgoing career edges |
-| POST | `/profiles/{id}/career-path` | hr | Add edge `{to_profile_id, path_type, promotion_criteria, readiness_level}` |
-| GET | `/profiles/{id}/workflow` | — | Approval trail |
-| POST | `/profiles/{id}/workflow` | varies | `{action, comment?, signature?}` — actions: `submit, approve, publish, reject, request_change, archive, restore, comment` (+ explicit `send_to_*`). Invalid transitions → 400; insufficient role → 403 |
-| GET | `/profiles/{id}/export?fmt=pdf|docx|json` | — | Single-profile export (Word mirrors the official template) |
+| Group | Operations |
+|---|---|
+| **auth / users** | `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `GET /auth/me`, `POST /auth/change-password`; `GET,POST /users`, `PATCH /users/{id}` (role, active, reset password) ; `GET,POST /api-keys`, `DELETE /api-keys/{id}` |
+| **profiles** | `GET,POST /profiles` (filters: q, status, grade, division, family, tag, template, overdue…), `GET,PUT,DELETE /profiles/{id}`, `POST /profiles/{id}/duplicate`, `GET /profiles/check-title`, `GET /profiles/{id}/validate` (quality gate), `POST /profiles/bulk` (submit / archive / tag / delete) |
+| **workflow** | `GET /profiles/{id}/workflow` (history), `GET /profiles/{id}/workflow/options` (actions this user may take), `POST /profiles/{id}/workflow` (`submit`, `approve`, `reject` (return for changes), `withdraw`, `archive`, `restore`, `force_publish` (admin); `comment`; `password` is required for the signing approval) |
+| **versions** | `GET /profiles/{id}/versions`, `GET …/versions/{n}`, `GET …/versions/{a}/diff/{b}`, `POST …/versions/{n}/restore` |
+| **career / succession** | `GET,POST /profiles/{id}/career-path`, `DELETE /profiles/career-path/{edge}`, `GET,POST /profiles/{id}/succession`, `DELETE /succession/{entry}`, `GET /profiles/{id}/matches` (talent matches) |
+| **translations / evaluation** | `GET /profiles/{id}/translations`, `PUT,DELETE …/translations/{lang}`, `POST …/translations/{lang}/auto`; `GET,PUT /profiles/{id}/evaluation`, `GET,PUT /admin/evaluation` (scale) |
+| **change requests** | `GET,POST /profiles/{id}/change-requests`, `GET /change-requests`, `POST /change-requests/{id}/resolve` |
+| **search** | `GET /search` (natural-language: "published level 3 network"), `GET /search/autocomplete`, `GET /compare?ids=1,2,3` |
+| **org** | `GET /org/tree`, `POST,PUT,DELETE /org/units`; `GET,POST /employees`, `GET,PUT,DELETE /employees/{id}`, `GET /employees/{id}/gap`, `POST /employees/import`; `GET,POST /positions`, `PUT,DELETE /positions/{id}`, `POST /positions/import` |
+| **self-service** | `GET /me/career`, `GET /me/gap`, `PUT /me/skills`, `PUT /me/aspiration` |
+| **analytics / reports** | `GET /analytics/dashboard`, `/analytics/heatmap`, `/analytics/duplicates`; `GET /reports`, `GET /reports/{key}` (Excel), `GET /reports/executive.pptx` |
+| **inbox** | `GET /tasks`, `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read`, `POST /notifications/read-all` |
+| **import / export** | `POST /import/excel` (xlsx/xlsm/csv, flexible headers), `POST /import/document` (one .docx/.pdf/.txt job description → draft), `GET /import/template`; `GET /export/excel|csv|json`; `GET /profiles/{id}/export?format=docx|pdf|pptx|json` |
+| **taxonomy** | `GET /taxonomy`, `GET /competencies`, `GET /skills`; admin CRUD: `/admin/grades`, `/admin/job-families`, `/admin/role-families`, `/admin/competencies` (+ `/merge`), `/admin/skills` |
+| **admin** | `GET,PUT /admin/workflow`, `GET,POST,PUT,DELETE /admin/custom-fields`, `GET,PUT /admin/branding`, `GET,POST,DELETE /admin/webhooks` (+ `/test`), `GET /admin/audit`, `POST /admin/review-scan`, `GET /admin/system`, `GET /admin/backup`, `POST /admin/restore`, `POST /admin/reset-data` |
+| **ai** | `POST /ai` (`task` + context; generate, convert JD, recommend competencies/KPIs/responsibilities, estimate grade, summarize, translate, rewrite, chat), `GET /ai/tasks`, `GET /ai/similar/{id}` |
+| **health** | `GET /health` |
 
-## Search
-| GET | `/search?q=&limit=&semantic=` | — | Full-text over title/code/sections + competency names; TF-IDF semantic ranking appended when sparse or `semantic=true`. Each hit carries `match` provenance |
-| GET | `/search/autocomplete?q=` | — | Title typeahead (10) |
-
-## Analytics
-| GET | `/analytics/dashboard` | — | All executive metrics (see requirements FR-18) |
-| GET | `/analytics/heatmap` | — | Job family × grade counts (top 25 families) |
-| GET | `/analytics/duplicates?threshold=` | — | Similar-pair report (default ≥ 0.82) |
-
-## Compare
-| GET | `/compare?a={id}&b={id}` | — | Field diffs with `different` flags, competency only-A/only-B/shared with levels, responsibilities/KPIs/qualifications side-by-side |
-
-## AI
-| GET | `/ai/tasks` | — | Task list + whether the generative provider is configured |
-| POST | `/ai` | — | `{task, profile_id?, job_title?, text?, question?, target_language?}` → `{provider: "anthropic"|"heuristic", result}`. Tasks: `generate_profile, convert_jd, improve_writing, recommend_competencies, recommend_kpis, recommend_responsibilities, recommend_qualifications, estimate_grade, suggest_career_path, suggest_learning, find_missing_skills, find_similar, benchmark, executive_summary, translate, chat` |
-| GET | `/ai/similar/{id}?top=` | — | Nearest profiles with similarity scores |
-
-## Import / Export
-| POST | `/import/master` | hr | Import/refresh the bundled `data/job_profiles_master.xlsm` |
-| POST | `/import/excel` | hr | Multipart upload of a workbook in master format; returns `{created, updated, skipped, competencies}` |
-| GET | `/import/template` | — | Blank Excel bulk-upload template with example row |
-| GET | `/export/excel?status=&division=&limit=` | — | Bulk Excel export |
-
-## Notifications & admin
-| GET | `/notifications` | — | For current user/role |
-| POST | `/notifications/{id}/read` | — | Mark read |
-| GET | `/admin/audit?limit=` | admin | Audit log |
-| POST | `/admin/review-scan` | hr | Generate review-due / expired notifications |
-| GET | `/health` | — | Liveness |
-
-### Error model
-`{"detail": "..."}` with appropriate status: 400 invalid transition/payload,
-401 bad credentials, 403 insufficient role, 404 missing entity.
+## Conventions
+- Pagination: `page`, `page_size` → `{items, total, page, page_size}`.
+- Errors: `{detail: "message"}` with 400/401/403/404/409/422/429; a duplicate title returns 409
+  unless `allow_duplicate=true`.
+- Updates are **partial**: omitted fields keep their stored value.
+- Import responses: `{created, updated, skipped, errors:[{row,title,error}]}`; a bad row never
+  aborts the rest.
+- `POST /admin/reset-data {confirm: "DELETE ALL DATA"}` deletes all profiles, people, positions,
+  org units, notifications and the audit log; user accounts and settings are kept.
+- `POST /admin/restore` accepts a SQLite file produced by `GET /admin/backup` and replaces the
+  database (SQLite deployments).

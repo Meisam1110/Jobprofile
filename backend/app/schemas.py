@@ -99,7 +99,7 @@ class ProfileCompetencyOut(ORMModel):
 class ProfileSkillIn(BaseModel):
     name: str
     requirement: str = "required"
-    level: int = 3
+    level: int = Field(3, ge=1, le=5)
     category: str = ""
 
 
@@ -120,6 +120,16 @@ class QualificationOut(QualificationIn, ORMModel):
     id: int
 
 
+class LearningIn(BaseModel):
+    item_type: str
+    title: str
+    description: str = ""
+
+
+class LearningOut(LearningIn, ORMModel):
+    id: int
+
+
 class CareerPathIn(BaseModel):
     to_profile_id: int
     path_type: str = "next"
@@ -136,11 +146,14 @@ class CareerPathEdge(BaseModel):
     direction: str  # incoming|outgoing
     promotion_criteria: str = ""
     readiness_level: str = ""
+    auto: bool = False
 
 
 # --------------------------------------------------------------- profile
-class ProfileBase(BaseModel):
-    job_title: str
+class ProfileCreate(BaseModel):
+    """Everything a profile contains. Used for create, update (merged) and restore."""
+
+    job_title: str = Field(min_length=1, max_length=255)
     job_code: str = ""
     position_code: str = ""
     sub_family: str = ""
@@ -153,11 +166,13 @@ class ProfileBase(BaseModel):
     job_category: str = ""
     flsa_status: str = ""
     language: str = "en"
+    document_version: str = "1.0"
     grade_code: str | None = None
     role_family: str | None = None
     job_family: str | None = None
     division: str | None = None
     department: str | None = None
+    is_template: bool = False
     mission: str = ""
     context: str = ""
     business_value: str = ""
@@ -177,19 +192,13 @@ class ProfileBase(BaseModel):
     work_conditions: dict[str, Any] = Field(default_factory=dict)
     signoff: dict[str, Any] = Field(default_factory=dict)
     custom_fields: dict[str, Any] = Field(default_factory=dict)
-
-
-class ProfileCreate(ProfileBase):
+    evaluation: dict[str, Any] = Field(default_factory=dict)
     responsibilities: list[ResponsibilityIn] = Field(default_factory=list)
     kpis: list[KPIIn] = Field(default_factory=list)
     competencies: list[ProfileCompetencyIn] = Field(default_factory=list)
     skills: list[ProfileSkillIn] = Field(default_factory=list)
     qualifications: list[QualificationIn] = Field(default_factory=list)
-    change_note: str = ""
-
-
-class ProfileUpdate(ProfileCreate):
-    job_title: str | None = None  # everything optional on update
+    learning: list[LearningIn] = Field(default_factory=list)
 
 
 class ProfileSummary(ORMModel):
@@ -201,6 +210,7 @@ class ProfileSummary(ORMModel):
     direct_reports: int = 0
     status: str
     is_active: bool
+    is_template: bool = False
     version: int
     updated_at: datetime
     approved_date: datetime | None = None
@@ -239,14 +249,19 @@ class ProfileDetail(ProfileSummary):
     work_conditions: dict[str, Any] = Field(default_factory=dict)
     signoff: dict[str, Any] = Field(default_factory=dict)
     custom_fields: dict[str, Any] = Field(default_factory=dict)
+    evaluation: dict[str, Any] = Field(default_factory=dict)
     document_version: str = "1.0"
     source_file: str = ""
     created_at: datetime
+    created_by: str = ""
+    next_review_date: datetime | None = None
     responsibilities: list[ResponsibilityOut] = Field(default_factory=list)
     kpis: list[KPIOut] = Field(default_factory=list)
     profile_competencies: list[ProfileCompetencyOut] = Field(default_factory=list)
     profile_skills: list[ProfileSkillOut] = Field(default_factory=list)
     qualifications: list[QualificationOut] = Field(default_factory=list)
+    learning_items: list[LearningOut] = Field(default_factory=list)
+    languages: list[str] = Field(default_factory=list)
 
 
 class PagedProfiles(BaseModel):
@@ -258,9 +273,9 @@ class PagedProfiles(BaseModel):
 
 # --------------------------------------------------------------- workflow
 class WorkflowAction(BaseModel):
-    action: str  # submit|approve|reject|publish|archive|comment|request_change|sign
+    action: str  # submit|approve|reject|archive|restore|comment|force_publish
     comment: str = ""
-    signature: str = ""
+    password: str = ""  # re-entered to digitally sign (required when publishing)
 
 
 class WorkflowEventOut(ORMModel):
@@ -271,6 +286,7 @@ class WorkflowEventOut(ORMModel):
     actor: str = ""
     actor_role: str = ""
     comment: str = ""
+    signature: str = ""
     created_at: datetime
 
 
@@ -291,6 +307,26 @@ class NotificationOut(ORMModel):
     created_at: datetime
 
 
+class ChangeRequestIn(BaseModel):
+    section: str = ""
+    proposed_text: str = Field(min_length=1)
+    rationale: str = ""
+
+
+class ChangeRequestOut(ORMModel):
+    id: int
+    profile_id: int
+    requested_by: str
+    section: str = ""
+    proposed_text: str = ""
+    rationale: str = ""
+    status: str
+    resolution_note: str = ""
+    resolved_by: str = ""
+    created_at: datetime
+    resolved_at: datetime | None = None
+
+
 # --------------------------------------------------------------------- AI
 class AIRequest(BaseModel):
     task: str
@@ -305,6 +341,7 @@ class AIResponse(BaseModel):
     task: str
     provider: str  # "anthropic" | "heuristic"
     result: Any
+    warning: str | None = None
 
 
 # ------------------------------------------------------------------- auth
@@ -313,8 +350,43 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class SetupRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9._@-]+$")
+    full_name: str = ""
+    email: str = ""
+    password: str
+
+
+class UserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9._@-]+$")
+    full_name: str = ""
+    email: str = ""
+    role: str = "employee"
+    password: str
+    employee_id: int | None = None
+
+
+class UserUpdate(BaseModel):
+    full_name: str | None = None
+    email: str | None = None
+    role: str | None = None
+    is_active: bool | None = None
+    password: str | None = None
+    employee_id: int | None = None
+
+
+class UserOut(ORMModel):
+    id: int
+    username: str
+    full_name: str = ""
+    email: str = ""
+    role: str
+    is_active: bool
+    employee_id: int | None = None
+    created_at: datetime
+    last_login: datetime | None = None
+
+
 class LoginResponse(BaseModel):
     token: str
-    username: str
-    full_name: str
-    role: str
+    user: UserOut

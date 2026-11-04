@@ -1,69 +1,69 @@
-"""Import pipeline for the Irancell job-profile master workbook.
+"""Bulk import of job profiles from Excel / CSV.
 
-Tuned to the real structure of data/job_profiles_master.xlsm:
-  * Sheet "Job_Profile_Data": header on row 8, one parsed Word document per
-    row with the official template sections as columns.
-  * Sheet "Sheet1": department -> division-code mapping.
-
-Parsing rules mirror how the source Word documents were flattened:
-  * Technical competencies come as "Title Type Level" streams where Type is
-    one of the Irancell knowledge categories and Level one of the mastery
-    levels — we re-split the stream on those anchors.
-  * Behavioral competencies are bullet lists (old "Leadership/Innovation..."
-    vitals or the current "Live Y'ello" values).
-  * Collaboration is a "Direct Reports: ... Matrix Reports to: ... Key
-    Customers: ... Key Suppliers: ..." record.
-  * Levels normalize to the Irancell grade codes 1, 2, 2H, 3, 3H, 4, 5.
+* Columns are matched by header *name* (with aliases); the header row is
+  auto-detected, so the app's own template, exports and other workbooks work.
+* Technical competencies may be a flattened "Name Type Level" stream
+  (General Business / Functional / Specialized Knowledge at Basic..Expert).
+* Re-importing updates matching profiles in place (match: file name / job
+  code / title+location) and never overwrites profiles edited inside the app
+  unless ``overwrite`` is set. Each row is isolated: a bad row is reported,
+  the rest still import.
 """
 from __future__ import annotations
 
+import csv
+import io
 import re
-from datetime import datetime
+from collections import defaultdict
+from datetime import datetime, timedelta
+from typing import Iterable
 
 import openpyxl
 from sqlalchemy.orm import Session
 
 from .. import models
-
-HEADER_ROW = 8
+from .profilesvc import serialize_profile
 
 COMP_TYPES = ["General Business Knowledge", "Functional Knowledge", "Specialized Knowledge"]
 COMP_LEVELS = ["Basic", "Intermediate", "Advanced", "Advance", "Expert", "Foundational"]
-GRADE_ORDER = ["1", "2", "2H", "3", "3H", "4", "5"]
 
-DIVISION_NAMES = {
-    "NWG": "Network Group",
-    "S&D": "Sales & Distribution",
-    "FIN": "Finance",
-    "MKT": "Marketing",
-    "CPG": "Capital Program Group",
-    "IT": "Information Technology",
-    "ITS": "IT Services",
-    "CR": "Customer Relations",
-    "EB": "Enterprise Business",
-    "HR": "Human Resources",
-    "CTIO": "CTIO Office",
-    "A&R": "Audit & Risk",
-    "L&R": "Legal & Regulatory",
-    "DG": "Digital",
-    "VM": "Vista Media",
-    "SC": "Supply Chain Management",
-    "PROC": "Procurement",
-    "LABs": "Irancell Labs",
-    "CA": "Corporate Affairs",
-    "S&T": "Strategy & Transformation",
-    "FX": "FanavaranTose'e (FX)",
-    "CM": "Commercial",
-    "CT": "Corporate Technology",
-    "IFM": "Infrastructure & Facility Management",
-    "TQM": "Total Quality Management",
-    "VI": "Vestapart Idea",
-    "CEI": "Customer Experience & Insight",
-    "COO": "COO Office",
-    "BRM": "Business Relationship Management",
+HEADER_ALIASES: dict[str, list[str]] = {
+    "title": ["title of position", "job title", "position title", "title", "role title"],
+    "job_code": ["job code", "code"],
+    "file_name": ["file name", "filename", "source file"],
+    "location": ["location of the job", "location", "department", "org unit", "unit"],
+    "reports_to": ["reports to", "reporting to", "manager"],
+    "subordinates": ["number of subordinates", "subordinates", "direct reports count", "number of direct reports"],
+    "level": ["level", "grade", "job level"],
+    "mission": ["mission", "position summary", "purpose"],
+    "context": ["context"],
+    "responsibilities": ["roles & responsibilities", "roles and responsibilities", "responsibilities", "key responsibilities"],
+    "collaboration": ["collaboration", "relationships"],
+    "authorities": ["authorities", "authority"],
+    "education": ["education"],
+    "experience": ["experience"],
+    "technical": ["technical competencies", "technical competency"],
+    "behavioral": ["behavioral competencies", "behavioural competencies", "behavioral competency"],
+    "trainings": ["trainings", "training"],
+    "working_condition": ["general working condition", "general working conditions", "working conditions", "working condition"],
+    "performance": ["performance standards", "performance standard"],
+    "signoff": ["signoff", "sign off"],
+    "division_approval": ["division approval by"],
+    "hr_approval": ["hr approval by"],
+    "doc_version": ["document version", "version"],
+    "approved_date": ["approved date", "approval date"],
+    "division": ["division", "div", "division code", "business unit"],
+    "job_family": ["job family"],
+    "role_family": ["role family"],
 }
+_ALIAS_TO_KEY = {alias: key for key, aliases in HEADER_ALIASES.items() for alias in aliases}
 
 
+def norm_header(value) -> str:
+    return re.sub(r"[^a-z0-9& ]+", "", str(value or "").lower()).strip()
+
+
+# -------------------------------------------------------------- text helpers
 def clean(value) -> str:
     if value is None:
         return ""
@@ -76,66 +76,54 @@ def clean(value) -> str:
 
 
 def normalize_grade(raw) -> str | None:
-    text = clean(raw).upper().replace("L", "")
-    if text in {"", "-", "NONE", "TBD", "N/A", "#N/A"}:
-        return None
-    if text in {"CONTRACTOR", "CONSULTANT"}:
-        return None
-    text = text.replace(" ", "")
-    if text in {g.upper() for g in GRADE_ORDER}:
-        return "2H" if text == "2H" else ("3H" if text == "3H" else text)
-    return None
+    text = re.sub(r"\s+", "", clean(raw).upper())
+    if text.startswith("L") and text[1:] in {"1", "2", "2H", "3", "3H", "4", "5"}:
+        text = text[1:]
+    return text if text in {"1", "2", "2H", "3", "3H", "4", "5"} else None
 
 
 def parse_int(raw) -> int:
-    text = clean(raw)
-    match = re.search(r"\d+", text)
+    match = re.search(r"\d+", clean(raw))
     return int(match.group()) if match else 0
 
 
 def parse_date(raw) -> datetime | None:
-    if raw is None:
+    if raw is None or raw == "":
         return None
     if isinstance(raw, datetime):
         return raw
+    if isinstance(raw, (int, float)) and 20000 < raw < 80000:  # Excel serial date
+        return datetime(1899, 12, 30) + timedelta(days=float(raw))
     text = clean(raw)
-    for fmt in ("%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d", "%Y-%m-%d"):
+    for fmt in ("%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d", "%Y-%m-%d", "%d-%m-%Y", "%m/%d/%y"):
         try:
-            return datetime.strptime(text, fmt)
+            parsed = datetime.strptime(text, fmt)
+            if 1990 <= parsed.year <= 2100:
+                return parsed
         except ValueError:
             continue
     return None
 
 
 def parse_technical_competencies(raw: str) -> list[dict]:
-    """Split the flattened 'Title Type Level' stream into structured rows."""
+    """Split a flattened 'Title Type Level' stream into structured rows."""
     text = clean(raw)
     if not text:
         return []
-    # Drop leading table-header noise ("Title Type Level", "Competency Name ...", "Row", "Item")
     text = re.sub(
         r"^(Competency Name Competency Type Competency Level|Title Type Level|Item Type Level|Row Title Type Level)\s*",
-        "",
-        text,
-        flags=re.I,
-    )
+        "", text, flags=re.I)
     type_pattern = "|".join(re.escape(t) for t in COMP_TYPES)
     level_pattern = "|".join(re.escape(lv) for lv in COMP_LEVELS)
     results = []
-    for match in re.finditer(
-        rf"(.+?)\s+({type_pattern})\s+({level_pattern})d?\b", text, flags=re.I
-    ):
-        title = match.group(1).strip(" .,;:-••")
-        title = re.sub(r"^\d+\s+", "", title)  # numbered rows ("1 Opex Management ...")
-        if not title or len(title) > 120:
-            title = title[-120:].strip() if title else ""
+    for match in re.finditer(rf"(.+?)\s+({type_pattern})\s+({level_pattern})d?\b", text, flags=re.I):
+        title = re.sub(r"^\d+\s+", "", match.group(1).strip(" .,;:-•"))
+        if len(title) > 120:
+            title = title[-120:].strip()
         if title:
             level = match.group(3).capitalize()
-            if level == "Advance":
-                level = "Advanced"
-            results.append(
-                {"name": title, "category": match.group(2).title(), "required_level": level}
-            )
+            results.append({"name": title, "category": match.group(2).title(),
+                            "required_level": "Advanced" if level == "Advance" else level})
     return results
 
 
@@ -143,39 +131,10 @@ def parse_behavioral_competencies(raw: str) -> list[str]:
     text = clean(raw)
     if not text:
         return []
-    parts = re.split(r"[\n••]+", text)
-    known = [
-        "Lead with Care",
-        "Collaborate with Agility",
-        "Act with Inclusion",
-        "Serve with Respect",
-        "Can-do with Integrity",
-        "Get it Done",
-        "Complete Accountability",
-        "Leadership",
-        "Innovation",
-        "Relationship",
-        "Integrity",
-        "Can-do",
-        "Customer Centricity",
-        "Agility",
-        "Execution",
-        "Coaching",
-        "Operational Decision Making",
-    ]
-    found: list[str] = []
-    # First pass: bullet-split items
-    for part in parts:
-        item = part.strip(" .,-")
-        if 2 < len(item) <= 60:
-            found.append(item)
-    if found:
-        # dedupe, keep order
-        seen = set()
-        return [x for x in found if not (x.lower() in seen or seen.add(x.lower()))]
-    # Fallback: scan the run-on string for known values
-    lower = text.lower()
-    return [k for k in known if k.lower() in lower]
+    items = [p.strip(" .,-") for p in re.split(r"[\n•]+", text)]
+    items = [i for i in items if 2 < len(i) <= 60]
+    seen: set[str] = set()
+    return [i for i in items if not (i.lower() in seen or seen.add(i.lower()))]
 
 
 def parse_collaboration(raw: str) -> dict:
@@ -184,10 +143,8 @@ def parse_collaboration(raw: str) -> dict:
     if not text:
         return result
     anchors = [
-        ("direct_reports", r"Direct Reports?\s*:"),
-        ("matrix_reports", r"Matrix Reports?( to)?\s*:"),
-        ("key_customers", r"Key Customers?\s*:"),
-        ("key_suppliers", r"Key Suppliers?\s*:"),
+        ("direct_reports", r"Direct Reports?\s*:"), ("matrix_reports", r"Matrix Reports?( to)?\s*:"),
+        ("key_customers", r"Key Customers?\s*:"), ("key_suppliers", r"Key Suppliers?\s*:"),
         ("relations", r"Relations?[ ,]*(etc\.?)?\s*:"),
     ]
     positions = []
@@ -196,7 +153,7 @@ def parse_collaboration(raw: str) -> dict:
         if match:
             positions.append((match.start(), match.end(), key))
     positions.sort()
-    for i, (_start, end, key) in enumerate(positions):
+    for i, (_s, end, key) in enumerate(positions):
         stop = positions[i + 1][0] if i + 1 < len(positions) else len(text)
         result[key] = text[end:stop].strip(" .,;")
     if not positions:
@@ -205,270 +162,47 @@ def parse_collaboration(raw: str) -> dict:
 
 
 def split_sentences(raw: str) -> list[str]:
-    """Split a responsibilities blob into individual statements."""
     text = clean(raw)
     if not text:
         return []
-    parts = re.split(r"(?:\n+|(?<=[.;])\s+(?=[A-Z“\"']))", text)
-    return [p.strip(" .;••-") for p in parts if len(p.strip()) > 8]
+    parts = re.split(r"(?:\n+|(?<=[.;])\s+(?=[A-Z“\"'؀-ۿ]))", text)
+    return [p.strip(" .;•-") for p in parts if len(p.strip()) > 8]
 
 
-# ------------------------------------------------------------- db helpers
-def get_or_create(db: Session, model, defaults: dict | None = None, **kwargs):
-    instance = db.query(model).filter_by(**kwargs).first()
-    if instance:
-        return instance
-    instance = model(**kwargs, **(defaults or {}))
-    db.add(instance)
-    db.flush()
-    return instance
-
-
-def ensure_grades(db: Session):
-    bands = {
-        "1": "Support",
-        "2": "Professional",
-        "2H": "Senior Professional",
-        "3": "Specialist / Senior Specialist / Manager",
-        "3H": "Lead Specialist / Senior Manager",
-        "4": "General Manager / Executive",
-        "5": "C-Level",
-    }
-    for rank, code in enumerate(GRADE_ORDER, start=1):
-        get_or_create(db, models.Grade, defaults={"rank": rank, "band": bands.get(code, "")}, code=code)
-
-
-def infer_role_family(title: str, division_code: str) -> str:
-    """Role families derive from the division (Irancell's org architecture)."""
-    return DIVISION_NAMES.get(division_code, division_code or "General")
+def resolve_title(title_cell: str, source_file: str) -> str:
+    """Titles are sometimes cut off mid-word when documents were flattened; the
+    source file name then carries the full title."""
+    title = re.sub(r"\s+", " ", clean(title_cell).replace("\n", " / ")).strip()
+    stem = re.sub(r"\s+", " ", re.sub(r"\.docx?$", "", clean(source_file), flags=re.I)).strip()
+    if not title:
+        return stem
+    if not stem:
+        return title
+    t, s = title.lower().rstrip(" ."), stem.lower()
+    if s.startswith(t) and len(title) < len(stem) - 2:
+        return stem
+    if len(title) < 0.6 * len(stem) and t.split(" ")[0] == s.split(" ")[0]:
+        return stem
+    return title
 
 
 def infer_job_family(title: str) -> str:
-    """Job family from the title's functional stem (e.g. 'Access Transmission')."""
-    t = clean(title)
-    t = re.sub(r"\s*\(.*?\)\s*", " ", t)  # drop "(Vendor)" etc.
-    stop = (
-        r"General Manager|Senior Manager|Senior Specialist|Lead Specialist|Senior Engineer|"
-        r"Team Leader|Team Lead|Manager|Specialist|Engineer|Analyst|Expert|Administrator|"
-        r"Coordinator|Supervisor|Advisor|Officer|Agent|Lead|Head"
-    )
+    """Functional stem of a title, e.g. 'Access Transmission' from 'Access Transmission Senior Specialist'."""
+    t = re.sub(r"\s*\(.*?\)\s*", " ", clean(title))
+    stop = (r"General Manager|Senior Manager|Senior Specialist|Lead Specialist|Senior Engineer|Team Leader|Team Lead|"
+            r"Manager|Specialist|Engineer|Analyst|Expert|Administrator|Coordinator|Supervisor|Advisor|Officer|Agent|Lead|Head")
     match = re.search(rf"^(.*?)\s*(?:{stop})\b", t, flags=re.I)
     stem = (match.group(1) if match else t).strip(" -–:&,")
     return stem if len(stem) >= 3 else t
 
 
-def resolve_title(title_cell: str, source_file: str) -> str:
-    """The workbook's title column is sometimes truncated mid-word (an
-    artifact of flattening the Word documents). The source file name carries
-    the full title, so prefer it when the cell looks like a cut prefix."""
-    title = re.sub(r"\s+", " ", clean(title_cell)).strip()
-    stem = re.sub(r"\.docx?$", "", clean(source_file), flags=re.I)
-    stem = re.sub(r"\s+", " ", stem).strip()
-    if not title:
-        return stem
-    if not stem:
-        return title
-    norm_title = title.lower().rstrip(" .")
-    norm_stem = stem.lower()
-    if norm_stem.startswith(norm_title) and len(title) < len(stem) - 2:
-        return stem  # cell is a truncated prefix of the file name
-    if len(title) < 0.6 * len(stem) and norm_title.split(" ")[0] == norm_stem.split(" ")[0]:
-        return stem
-    return title
-
-
-ROW_COLUMNS = {
-    "file_name": 0,
-    "header_text": 1,
-    "title": 3,
-    "location": 4,
-    "reports_to": 5,
-    "subordinates": 6,
-    "level": 7,
-    "mission": 8,
-    "context": 9,
-    "responsibilities": 10,
-    "collaboration": 11,
-    "authorities": 12,
-    "education": 13,
-    "experience": 14,
-    "technical": 15,
-    "behavioral": 16,
-    "trainings": 17,
-    "working_condition": 18,
-    "performance": 19,
-    "signoff": 20,
-    "division_approval": 21,
-    "hr_approval": 22,
-    "doc_version": 23,
-    "approved_date": 28,
-    "div": 31,
-}
-
-
-def import_workbook(db: Session, path: str, limit: int | None = None) -> dict:
-    """Parse the master workbook and load it into the database. Idempotent by
-    source file name (re-import updates instead of duplicating)."""
-    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    ws = wb["Job_Profile_Data"]
-
-    ensure_grades(db)
-    stats = {"created": 0, "updated": 0, "skipped": 0, "competencies": 0}
-    seen_titles: dict[str, int] = {}
-
-    existing_by_source = {
-        p.source_file: p for p in db.query(models.JobProfile).filter(models.JobProfile.source_file != "").all()
-    }
-
-    for i, row in enumerate(ws.iter_rows(min_row=HEADER_ROW + 2, values_only=True)):
-        if limit and stats["created"] + stats["updated"] >= limit:
-            break
-        c = {k: row[v] if v < len(row) else None for k, v in ROW_COLUMNS.items()}
-        source_file = clean(c["file_name"])
-        title = resolve_title(clean(c["title"]), source_file)
-        if not title:
-            continue
-        if len(title) < 3:
-            stats["skipped"] += 1
-            continue
-
-        division_code = clean(c["div"]).replace("#N/A", "").strip()
-        grade_code = normalize_grade(c["level"])
-
-        division = None
-        if division_code:
-            division = get_or_create(
-                db,
-                models.OrgUnit,
-                defaults={"code": division_code},
-                name=DIVISION_NAMES.get(division_code, division_code),
-                unit_type="division",
-            )
-        department = None
-        dept_name = clean(c["location"])
-        if dept_name:
-            department = get_or_create(
-                db,
-                models.OrgUnit,
-                defaults={"code": division_code, "parent_id": division.id if division else None},
-                name=dept_name[:250],
-                unit_type="department",
-            )
-
-        role_family = get_or_create(db, models.RoleFamily, name=infer_role_family(title, division_code))
-        job_family = get_or_create(
-            db, models.JobFamily, defaults={"role_family_id": role_family.id}, name=infer_job_family(title)[:250]
-        )
-        grade = db.query(models.Grade).filter_by(code=grade_code).first() if grade_code else None
-
-        collaboration = parse_collaboration(clean(c["collaboration"]))
-        approved = parse_date(c["approved_date"])
-
-        profile = existing_by_source.get(source_file)
-        creating = profile is None
-        if creating:
-            profile = models.JobProfile(job_title=title[:250], source_file=source_file)
-            db.add(profile)
-        profile.job_title = title[:250]
-        profile.job_code = f"IR-{division_code or 'GEN'}-{1000 + i}"
-        profile.location = dept_name[:250]
-        profile.reports_to = clean(c["reports_to"])[:250]
-        profile.direct_reports = parse_int(c["subordinates"])
-        profile.org_level = clean(c["level"])[:60]
-        profile.grade_id = grade.id if grade else None
-        profile.band = grade.band if grade else ""
-        profile.role_family_id = role_family.id
-        profile.job_family_id = job_family.id
-        profile.division_id = division.id if division else None
-        profile.department_id = department.id if department else None
-        profile.mission = clean(c["mission"])
-        profile.context = clean(c["context"])
-        profile.responsibilities_text = clean(c["responsibilities"])
-        profile.collaboration_text = clean(c["collaboration"])
-        profile.collaboration = collaboration
-        profile.authorities_text = clean(c["authorities"])
-        profile.education_text = clean(c["education"])
-        profile.experience_text = clean(c["experience"])
-        profile.trainings_text = clean(c["trainings"])
-        profile.behavioral_text = clean(c["behavioral"])
-        profile.working_conditions = clean(c["working_condition"])
-        profile.performance_standards = clean(c["performance"])
-        profile.signoff = {
-            "template": clean(c["signoff"]),
-            "division_approval": clean(c["division_approval"]),
-            "hr_approval": clean(c["hr_approval"]),
-        }
-        profile.document_version = clean(c["doc_version"])[:30] or "1.0"
-        profile.approved_date = approved
-        profile.status = "Published" if approved else "Draft"
-        profile.is_active = True
-        profile.job_category = "Managerial" if re.search(r"\bmanager\b|\bhead\b|\bdirector\b", title, re.I) else "Professional"
-
-        db.flush()
-
-        # Rebuild child rows on re-import
-        if not creating:
-            db.query(models.Responsibility).filter_by(profile_id=profile.id).delete()
-            db.query(models.ProfileCompetency).filter_by(profile_id=profile.id).delete()
-            db.query(models.Qualification).filter_by(profile_id=profile.id).delete()
-
-        for order, statement in enumerate(split_sentences(clean(c["responsibilities"]))[:40]):
-            db.add(models.Responsibility(profile_id=profile.id, text=statement, sort_order=order))
-
-        for comp in parse_technical_competencies(clean(c["technical"])):
-            competency = get_or_create(
-                db,
-                models.Competency,
-                defaults={"category": comp["category"]},
-                name=comp["name"][:250],
-                comp_type="Technical",
-            )
-            db.add(
-                models.ProfileCompetency(
-                    profile_id=profile.id,
-                    competency_id=competency.id,
-                    required_level=comp["required_level"],
-                    assessment_method="Interview / Technical Assessment",
-                )
-            )
-            stats["competencies"] += 1
-
-        for name in parse_behavioral_competencies(clean(c["behavioral"])):
-            competency = get_or_create(db, models.Competency, name=name[:250], comp_type="Behavioral")
-            db.add(
-                models.ProfileCompetency(
-                    profile_id=profile.id,
-                    competency_id=competency.id,
-                    required_level="Expected",
-                    assessment_method="Behavioral Interview",
-                )
-            )
-
-        if clean(c["education"]):
-            db.add(models.Qualification(profile_id=profile.id, qual_type="education", text=clean(c["education"])))
-        if clean(c["experience"]):
-            db.add(models.Qualification(profile_id=profile.id, qual_type="experience", text=clean(c["experience"])))
-        if clean(c["trainings"]):
-            db.add(models.Qualification(profile_id=profile.id, qual_type="training", text=clean(c["trainings"])))
-
-        seen_titles.setdefault(title.lower(), profile.id)
-        stats["created" if creating else "updated"] += 1
-        if (stats["created"] + stats["updated"]) % 200 == 0:
-            db.commit()
-
-    db.commit()
-    build_career_paths(db)
-    db.commit()
-    return stats
-
-
 LADDER = [
-    ("engineer|analyst|coordinator|agent|officer|administrator", 0),
+    ("engineer|analyst|coordinator|agent|officer|administrator|assistant", 0),
     ("specialist", 1),
-    ("senior specialist|lead specialist|team leader|team lead|supervisor", 2),
+    ("senior specialist|lead specialist|team leader|team lead|supervisor|senior engineer", 2),
     ("manager", 3),
     ("senior manager", 4),
-    ("general manager|head", 5),
+    ("general manager|head|director", 5),
 ]
 
 
@@ -481,30 +215,287 @@ def ladder_rank(title: str) -> int:
     return best
 
 
-def build_career_paths(db: Session):
-    """Derive career ladder edges: same job family, ascending ladder rank."""
-    db.query(models.CareerPath).delete()
-    profiles = db.query(models.JobProfile).filter(models.JobProfile.job_family_id.isnot(None)).all()
-    by_family: dict[int, list] = {}
-    for p in profiles:
-        by_family.setdefault(p.job_family_id, []).append(p)
+def build_career_paths(db: Session) -> int:
+    """(Re)derive the career ladder inside each job family. Hand-curated edges are untouched."""
+    db.query(models.CareerPath).filter(models.CareerPath.auto.is_(True)).delete()
+    db.flush()
+    curated = {(c.from_profile_id, c.to_profile_id, c.path_type) for c in db.query(models.CareerPath).all()}
+    by_family: dict[int, list] = defaultdict(list)
+    for p in db.query(models.JobProfile).filter(models.JobProfile.job_family_id.isnot(None), models.JobProfile.is_active.is_(True)).all():
+        by_family[p.job_family_id].append(p)
+    created = 0
     for members in by_family.values():
-        ranked = sorted(
-            ((ladder_rank(p.job_title), p) for p in members if ladder_rank(p.job_title) >= 0),
-            key=lambda x: x[0],
-        )
-        for idx in range(len(ranked) - 1):
-            rank_a, prof_a = ranked[idx]
-            # link to the nearest higher rank
-            for rank_b, prof_b in ranked[idx + 1 :]:
+        ranked = sorted(((ladder_rank(p.job_title), p) for p in members if ladder_rank(p.job_title) >= 0), key=lambda x: x[0])
+        for idx, (rank_a, prof_a) in enumerate(ranked[:-1]):
+            for rank_b, prof_b in ranked[idx + 1:]:
                 if rank_b > rank_a:
-                    db.add(
-                        models.CareerPath(
-                            from_profile_id=prof_a.id,
-                            to_profile_id=prof_b.id,
-                            path_type="next",
-                            promotion_criteria="Meets performance standards; demonstrates required competencies at target level",
-                            readiness_level="Ready in 1-2 years",
-                        )
-                    )
+                    if (prof_a.id, prof_b.id, "next") not in curated:
+                        db.add(models.CareerPath(from_profile_id=prof_a.id, to_profile_id=prof_b.id, path_type="next",
+                                                 promotion_criteria="Meets performance standards and the required competencies at the target level",
+                                                 readiness_level="Ready in 1-2 years", auto=True))
+                        created += 1
                     break
+    return created
+
+
+# ------------------------------------------------------------ file -> records
+def _detect_header(rows: list[tuple]) -> tuple[int, dict[int, str]] | None:
+    for idx, row in enumerate(rows[:40]):
+        mapping: dict[int, str] = {}
+        for col, value in enumerate(row):
+            key = _ALIAS_TO_KEY.get(norm_header(value))
+            if key and key not in mapping.values():
+                mapping[col] = key
+        if "title" in mapping.values() and len(mapping) >= 3:
+            return idx, mapping
+    return None
+
+
+def _rows_to_records(rows: list[tuple]) -> list[dict]:
+    found = _detect_header(rows)
+    if not found:
+        raise ValueError("No header row found. The sheet needs a 'Title of Position' (or 'Job Title') column.")
+    header_idx, mapping = found
+    header_titles = {norm_header(rows[header_idx][c]) for c in mapping}
+    records = []
+    for row_no, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
+        rec: dict = {"_row": row_no}
+        for col, key in mapping.items():
+            rec[key] = row[col] if col < len(row) else None
+        title_val = norm_header(rec.get("title"))
+        file_val = clean(rec.get("file_name"))
+        if not title_val and not file_val:
+            continue
+        if title_val in header_titles:  # repeated header row
+            continue
+        if rec.get("approved_date") in (None, ""):
+            # Some workbooks keep the date under an unnamed column: take the first date-like unmapped cell.
+            for col, value in enumerate(row):
+                if col in mapping or value in (None, ""):
+                    continue
+                if isinstance(value, (int, float)) and not 36000 <= value <= 60000:
+                    continue
+                if parse_date(value):
+                    rec["approved_date"] = value
+                    break
+        records.append(rec)
+    return records
+
+
+def records_from_xlsx(content: bytes) -> list[dict]:
+    wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    sheets = sorted(wb.sheetnames, key=lambda n: (n.lower() != "job_profile_data", wb.sheetnames.index(n)))
+    last_error = "The workbook has no sheets."
+    for name in sheets:
+        rows = [tuple(r) for r in wb[name].iter_rows(values_only=True)]
+        try:
+            return _rows_to_records(rows)
+        except ValueError as exc:
+            last_error = str(exc)
+    raise ValueError(last_error)
+
+
+def records_from_csv(content: bytes) -> list[dict]:
+    text = content.decode("utf-8-sig", errors="replace")
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    rows = [tuple(r) for r in csv.reader(io.StringIO(text), dialect)]
+    return _rows_to_records(rows)
+
+
+# ------------------------------------------------------------------ import
+class _Cache:
+    """In-memory lookups so large imports avoid a query per cell."""
+
+    def __init__(self, db: Session):
+        self.db = db
+        self.competencies = {(c.name.lower(), c.comp_type): c for c in db.query(models.Competency).all()}
+        self.org = {(o.name.lower(), o.unit_type): o for o in db.query(models.OrgUnit).all()}
+        self.role_families = {r.name.lower(): r for r in db.query(models.RoleFamily).all()}
+        self.job_families = {j.name.lower(): j for j in db.query(models.JobFamily).all()}
+        self.grades = {g.code: g for g in db.query(models.Grade).all()}
+        self.codes: dict[str, int] = defaultdict(lambda: 1000)
+        for (code,) in db.query(models.JobProfile.job_code).filter(models.JobProfile.job_code != "").all():
+            prefix, _, tail = code.rpartition("-")
+            if tail.isdigit():
+                self.codes[prefix] = max(self.codes[prefix], int(tail))
+        self.used_codes = {c for (c,) in db.query(models.JobProfile.job_code).filter(models.JobProfile.job_code != "").all()}
+
+    def competency(self, name: str, comp_type: str, category: str = "") -> models.Competency:
+        key = (name.lower(), comp_type)
+        if key not in self.competencies:
+            comp = models.Competency(name=name[:250], comp_type=comp_type, category=category)
+            self.db.add(comp)
+            self.db.flush()
+            self.competencies[key] = comp
+        return self.competencies[key]
+
+    def org_unit(self, name: str, unit_type: str, code: str = "", parent_id: int | None = None) -> models.OrgUnit:
+        key = (name.lower(), unit_type)
+        if key not in self.org:
+            unit = models.OrgUnit(name=name[:250], unit_type=unit_type, code=code, parent_id=parent_id)
+            self.db.add(unit)
+            self.db.flush()
+            self.org[key] = unit
+        return self.org[key]
+
+    def role_family(self, name: str) -> models.RoleFamily:
+        if name.lower() not in self.role_families:
+            rf = models.RoleFamily(name=name[:250])
+            self.db.add(rf)
+            self.db.flush()
+            self.role_families[name.lower()] = rf
+        return self.role_families[name.lower()]
+
+    def job_family(self, name: str, role_family_id: int | None) -> models.JobFamily:
+        if name.lower() not in self.job_families:
+            jf = models.JobFamily(name=name[:250], role_family_id=role_family_id)
+            self.db.add(jf)
+            self.db.flush()
+            self.job_families[name.lower()] = jf
+        return self.job_families[name.lower()]
+
+    def next_code(self, division_code: str) -> str:
+        prefix = f"JP-{division_code or 'GEN'}"
+        while True:
+            self.codes[prefix] += 1
+            code = f"{prefix}-{self.codes[prefix]}"
+            if code not in self.used_codes:
+                self.used_codes.add(code)
+                return code
+
+
+def _source_key(rec: dict, title: str) -> str:
+    file_name = clean(rec.get("file_name"))
+    return file_name or f"title:{title.lower()}|{clean(rec.get('location')).lower()}"
+
+
+def import_records(db: Session, records: Iterable[dict], overwrite: bool = False,
+                   division_map: dict[str, str] | None = None, actor: str = "import") -> dict:
+    division_map = {k.strip().upper(): v for k, v in (division_map or {}).items()}
+    cache = _Cache(db)
+    stats = {"created": 0, "updated": 0, "skipped": 0, "skipped_modified": 0, "competencies": 0, "errors": []}
+    existing = {p.source_file: p for p in db.query(models.JobProfile).filter(models.JobProfile.source_file != "").all()}
+    by_code = {p.job_code: p for p in db.query(models.JobProfile).filter(models.JobProfile.job_code != "").all()}
+
+    for rec in records:
+        savepoint = db.begin_nested()
+        try:
+            result = _import_one(db, cache, rec, existing, by_code, overwrite, division_map, actor, stats)
+            savepoint.commit()
+            stats[result] += 1
+        except Exception as exc:  # isolate bad rows
+            savepoint.rollback()
+            stats["errors"].append({"row": rec.get("_row"), "title": clean(rec.get("title"))[:80], "error": str(exc)[:200]})
+        if (stats["created"] + stats["updated"]) % 200 == 0:
+            db.commit()
+    db.commit()
+    stats["career_edges"] = build_career_paths(db)
+    db.commit()
+    stats["errors"] = stats["errors"][:50]
+    return stats
+
+
+def _import_one(db, cache: _Cache, rec: dict, existing: dict, by_code: dict, overwrite: bool,
+                division_map: dict, actor: str, stats: dict) -> str:
+    title = resolve_title(clean(rec.get("title")), clean(rec.get("file_name")))
+    if len(title) < 3:
+        return "skipped"
+    key = _source_key(rec, title)
+    code_in = clean(rec.get("job_code"))
+    profile = existing.get(key) or (by_code.get(code_in) if code_in else None)
+    if profile is not None and profile.updated_by not in ("import", "system") and not overwrite:
+        return "skipped_modified"  # edited inside the app since it was imported
+
+    div_raw = clean(rec.get("division")).replace("#N/A", "").strip()
+    div_name = division_map.get(div_raw.upper(), div_raw)
+    division = cache.org_unit(div_name, "division", code=div_raw if div_raw.upper() == div_raw else "") if div_name else None
+    dept_name = clean(rec.get("location"))
+    department = cache.org_unit(dept_name[:250], "department", code=division.code if division else "", parent_id=division.id if division else None) if dept_name else None
+    role_name = clean(rec.get("role_family")) or (div_name or "")
+    role_family = cache.role_family(role_name) if role_name else None
+    job_family = cache.job_family(clean(rec.get("job_family")) or infer_job_family(title), role_family.id if role_family else None)
+    grade = cache.grades.get(normalize_grade(rec.get("level")) or "")
+
+    creating = profile is None
+    if creating:
+        profile = models.JobProfile(job_title=title[:250], source_file=key, created_by=actor, version=0)
+        db.add(profile)
+    profile.job_title = title[:250]
+    profile.updated_by = "import"
+    profile.location = dept_name[:250]
+    profile.reports_to = clean(rec.get("reports_to"))[:250]
+    profile.direct_reports = parse_int(rec.get("subordinates"))
+    profile.org_level = clean(rec.get("level"))[:60]
+    profile.grade_id = grade.id if grade else None
+    profile.band = grade.band if grade else ""
+    profile.role_family_id = role_family.id if role_family else None
+    profile.job_family_id = job_family.id
+    profile.division_id = division.id if division else None
+    profile.department_id = department.id if department else None
+    profile.mission = clean(rec.get("mission"))
+    profile.context = clean(rec.get("context"))
+    profile.responsibilities_text = clean(rec.get("responsibilities"))
+    profile.collaboration_text = clean(rec.get("collaboration"))
+    profile.collaboration = parse_collaboration(clean(rec.get("collaboration")))
+    profile.authorities_text = clean(rec.get("authorities"))
+    profile.education_text = clean(rec.get("education"))
+    profile.experience_text = clean(rec.get("experience"))
+    profile.trainings_text = clean(rec.get("trainings"))
+    profile.behavioral_text = clean(rec.get("behavioral"))
+    profile.working_conditions = clean(rec.get("working_condition"))
+    profile.performance_standards = clean(rec.get("performance"))
+    profile.signoff = {k: clean(rec.get(k)) for k in ("signoff", "division_approval", "hr_approval") if clean(rec.get(k))}
+    profile.document_version = clean(rec.get("doc_version"))[:30] or "1.0"
+    approved = parse_date(rec.get("approved_date"))
+    profile.approved_date = approved
+    profile.next_review_date = approved + timedelta(days=730) if approved else None
+    profile.status = "Published" if approved else "Draft"
+    profile.is_active = True
+    profile.job_category = "Managerial" if re.search(r"\b(manager|head|director)\b", title, re.I) else "Professional"
+    if code_in and (creating or not profile.job_code):
+        if code_in in cache.used_codes and (profile.job_code != code_in):
+            code_in = ""
+        else:
+            cache.used_codes.add(code_in)
+    if creating or not profile.job_code:
+        profile.job_code = code_in or cache.next_code((division.code or "")[:5].upper() if division else "")
+    db.flush()
+
+    if not creating:
+        profile.responsibilities, profile.profile_competencies, profile.qualifications = [], [], []
+        db.flush()
+    profile.responsibilities = [
+        models.Responsibility(text=s, sort_order=i) for i, s in enumerate(split_sentences(clean(rec.get("responsibilities")))[:40])
+    ]
+    comps = []
+    seen: set[tuple] = set()
+    for c in parse_technical_competencies(clean(rec.get("technical"))):
+        comp = cache.competency(c["name"], "Technical", c["category"])
+        if (comp.id) in seen:
+            continue
+        seen.add(comp.id)
+        comps.append(models.ProfileCompetency(competency_id=comp.id, required_level=c["required_level"], assessment_method="Interview / Technical Assessment"))
+        stats["competencies"] += 1
+    for name in parse_behavioral_competencies(clean(rec.get("behavioral"))):
+        comp = cache.competency(name[:250], "Behavioral")
+        if comp.id in seen:
+            continue
+        seen.add(comp.id)
+        comps.append(models.ProfileCompetency(competency_id=comp.id, required_level="Expected", assessment_method="Behavioral Interview"))
+    profile.profile_competencies = comps
+    quals = []
+    for qtype, field in (("education", "education"), ("experience", "experience"), ("training", "trainings")):
+        if clean(rec.get(field)):
+            quals.append(models.Qualification(qual_type=qtype, text=clean(rec.get(field))))
+    profile.qualifications = quals
+    db.flush()
+    from .versioning import snapshot
+
+    snapshot(db, profile, actor, "Imported" if creating else "Re-imported")
+    existing[key] = profile
+    if profile.job_code:
+        by_code[profile.job_code] = profile
+    return "created" if creating else "updated"
