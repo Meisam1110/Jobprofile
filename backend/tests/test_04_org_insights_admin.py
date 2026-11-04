@@ -6,6 +6,7 @@ import tempfile
 import openpyxl
 import pytest
 
+from app.config import settings
 from conftest import PASSWORD, new_profile, publish
 
 SKILLS = [{"name": "Capacity Planning", "level": 4}, {"name": "Python", "level": 3}]
@@ -216,10 +217,12 @@ def test_workflow_configuration(client, users):
         p = new_profile(client, hr, "Short Workflow Role")
         r = client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "submit"}, headers=hr).json()
         assert r["status"] == "HR Review"                           # disabled stages are skipped
-        unsigned = client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "approve"}, headers=hr)
+        oa = users["oa"]
+        assert client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "approve", "password": PASSWORD}, headers=hr).status_code == 403  # HR is not the final approver
+        unsigned = client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "approve"}, headers=oa)
         assert unsigned.status_code == 403                          # the last approval is a digital signature
-        done = client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "approve", "password": PASSWORD}, headers=hr).json()
-        assert done["status"] == "Published"                        # ...and with only one stage enabled, HR can publish
+        done = client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "approve", "password": PASSWORD}, headers=oa).json()
+        assert done["status"] == "Published"                        # ...and with only one stage enabled, the OA specialist publishes
     finally:
         client.put("/api/admin/workflow", json=cfg, headers=admin)  # always restore the default chain
     bad = {**cfg, "stages": cfg["stages"][:-1]}
@@ -364,9 +367,15 @@ def test_backup_restore_roundtrip_and_reset(client, users):
     admin = users["admin"]
     assert client.get("/api/admin/backup", headers=users["hr"]).status_code == 403
     before = client.get("/api/analytics/dashboard", headers=admin).json()["total_profiles"]
-    data = client.get("/api/admin/backup", headers=admin).content
-    con = sqlite3.connect(io.BytesIO(data).getvalue() and tempfile.NamedTemporaryFile(delete=False, suffix=".db").name)  # noqa: smoke open
-    con.close()
+    if not settings.database_url.startswith("sqlite"):
+        # PostgreSQL deployments are backed up with pg_dump; the endpoint says so instead of failing obscurely
+        refused = client.get("/api/admin/backup", headers=admin)
+        assert refused.status_code == 400 and "pg_dump" in refused.json()["detail"]
+        data = None
+    else:
+        data = client.get("/api/admin/backup", headers=admin).content
+        con = sqlite3.connect(io.BytesIO(data).getvalue() and tempfile.NamedTemporaryFile(delete=False, suffix=".db").name)  # noqa: smoke open
+        con.close()
     # reset requires the exact phrase and keeps accounts / grades
     assert client.post("/api/admin/reset-data", json={"confirm": "yes"}, headers=admin).status_code == 422
     assert client.post("/api/admin/reset-data", json={"confirm": "DELETE ALL DATA"}, headers=users["hr"]).status_code == 403
@@ -377,6 +386,8 @@ def test_backup_restore_roundtrip_and_reset(client, users):
     assert client.get("/api/auth/me", headers=admin).status_code == 200      # accounts survive
     assert client.get("/api/search", params={"q": "anything"}, headers=admin).json()["results"] == []
     assert client.post("/api/ai", json={"task": "generate_profile", "job_title": "Brand New Role"}, headers=admin).status_code == 200  # AI works on an empty library
+    if data is None:
+        return
     # restoring the backup brings everything back
     bad = client.post("/api/admin/restore", files={"file": ("x.db", b"not sqlite")}, headers=admin)
     assert bad.status_code == 422

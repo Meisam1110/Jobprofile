@@ -35,7 +35,12 @@ def test_login_wrong_password_and_throttling(client, admin):
     for _ in range(5):
         assert client.post("/api/auth/login", json={"username": "boss", "password": "wrong-wrong"}).status_code == 401
     assert client.post("/api/auth/login", json={"username": "boss", "password": PASSWORD}).status_code == 429  # locked out
-    security._failures.clear()
+    from app import models
+    from app.database import SessionLocal
+
+    with SessionLocal() as db:
+        db.query(models.LoginFailure).delete()
+        db.commit()
     assert client.post("/api/auth/login", json={"username": "boss", "password": PASSWORD}).status_code == 200
 
 

@@ -30,14 +30,41 @@ Draft ──submit──▶ stage 1 ──approve──▶ stage 2 ─ … ─�
   cycle (default 24 months) and snapshots an immutable version.
 - Every transition, comment and change request is an append-only `WorkflowEvent`.
 
+### Final approval by the OA specialist
+
+The step that publishes a profile is the **final approval**. It is reserved for one role - the **OA specialist**
+(`oa`, ranked between HR and administrator) - whatever role is configured for the individual stages
+(Administration > Workflow > *Final approval*):
+
+- only a user whose role is exactly `oa` can give the last approval, sign it, or use *publish immediately*;
+  administrators and HR users cannot publish on their behalf (switch *Only this exact role* off to allow higher
+  roles, or pick HR / administrator as the final approver if your organisation has no OA specialist);
+- everyone with a lower role can still edit, submit and give the earlier approvals;
+- the OA specialist's work queue (Approvals, notifications) shows exactly the profiles waiting for the final approval.
+
+### Working on the same profile at the same time
+
+Nobody has to wait for anybody: there are no locks. Every save carries the version the editor started from.
+- Edits to **different** fields (or different items in a list such as responsibilities) are combined automatically;
+  the version note records "merged with changes by ...".
+- If two people changed the **same** field, the second saver gets a dialog showing both versions and chooses which to
+  keep; nothing is overwritten silently (HTTP 409, `code: conflict`).
+- The editor shows who else has the profile open ("also editing this profile").
+- Approvals are guarded the same way: an action sent from a stale screen (`expected_status`) is refused, so two
+  approvers clicking together cannot advance a profile twice.
+- API clients that omit `base_version` get last-writer-wins; send it to get the protection.
+- The changes are not *final* until the OA specialist approves: a profile edited after publication goes back to
+  review (or stays Draft) and every earlier version, including the last approved one, remains in the history.
+
 ### Role gates (server-enforced)
 
-| Action | Minimum role |
+| Action | Role needed |
 |---|---|
-| submit, withdraw, suggest a change, comment | manager (suggest a change: employee) |
-| approve / reject at a stage | the role configured for that stage |
-| archive, restore | hr |
-| force_publish, workflow/evaluation settings, users, API keys, webhooks, backup, restore, reset | admin |
+| submit, withdraw, comment | manager and above (suggest a change: employee) |
+| approve / reject at an intermediate stage | the role configured for that stage |
+| **final approval, signing, publish immediately** | **OA specialist** (configurable; exact role by default) |
+| archive, restore | HR |
+| workflow/evaluation settings, users, API keys, webhooks, backup, restore, reset | administrator |
 
 ### Notifications
 Workflow moves notify the HR queue; the housekeeping scan
@@ -52,8 +79,10 @@ Workflow moves notify the HR queue; the housekeeping scan
 - **Passwords**: PBKDF2-HMAC-SHA256 with per-user salt; minimum 8 characters, common passwords rejected.
 - **Sessions**: HMAC-signed expiring bearer tokens; the signing secret is `JPMS_AUTH_SECRET`
   or, when unset, generated once and stored in the database. Login attempts are throttled
-  (5 failures / 5 minutes per user and IP).
+  (5 failures / 5 minutes per user and IP, counted in the database so it holds across server processes).
 - **API keys**: `X-API-Key`, stored hashed, shown once, role-scoped (default read-only).
+- **Active Directory (LDAP)**: domain username + password checked against the domain controller, roles from AD
+  groups; see the installation guide. Local accounts remain available as break-glass.
 - **SSO (Microsoft Entra ID / any OIDC provider)**: set `JPMS_OIDC_ISSUER` and
   `JPMS_OIDC_AUDIENCE`. Bearer JWTs are validated (RS256 signature via the issuer's JWKS,
   `iss`, `aud`, `exp`). The role is taken from `JPMS_OIDC_ROLE_CLAIM` (default `roles`) mapped by

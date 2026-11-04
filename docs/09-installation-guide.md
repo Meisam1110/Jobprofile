@@ -75,42 +75,90 @@ API reference: http://localhost:8000/docs.
 | `JPMS_PUBLIC_URL` | empty | base URL for links in e-mails/webhooks, e.g. `http://hr-server:8000` |
 | `JPMS_SCAN_INTERVAL_HOURS` | `24` | background review-due scan |
 | `JPMS_MAX_UPLOAD_MB` | `50` | import/restore upload limit |
+| `JPMS_DB_POOL_SIZE`, `JPMS_DB_MAX_OVERFLOW` | `10`, `20` | PostgreSQL connections per server process |
+| `JPMS_LDAP_URL`, `_DOMAIN`, `_BASE_DN`, `_BIND_DN`, `_BIND_PASSWORD`, `_USER_FILTER`, `_GROUP_MAP`, `_DEFAULT_ROLE`, `_NESTED_GROUPS`, `_START_TLS`, `_TLS_VERIFY`, `_CA_FILE`, `_EMPLOYEE_ATTR`, `_TIMEOUT` | empty | Active Directory sign-in (see below) |
 | `JPMS_CORS_ORIGINS` | `["*"]` | restrict in production (auth uses headers, not cookies) |
 
-## Production deployment
+## Many users: PostgreSQL + several server processes
+
+SQLite with one server process (the default, and what the Windows installer sets up) handles a team of a few dozen
+active users (about 25-50 requests per second measured on a small test machine). For more users, or if you want
+the database on its own server with proper backups, use PostgreSQL 14+ and run several server processes.
 
 ```bash
-# PostgreSQL
-export JPMS_DATABASE_URL=postgresql+psycopg2://jpms:***@db:5432/jpms
-pip install psycopg2-binary
-gunicorn -k uvicorn.workers.UvicornWorker -w 4 -b 0.0.0.0:8000 app.main:app
+export JPMS_DATABASE_URL=postgresql+psycopg2://jpms:***@dbhost:5432/jpms
+cd backend
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4      # or WORKERS=4 with Docker
 ```
 
-- Put the app behind a reverse proxy (nginx/Traefik) with TLS.
-- The review-due scan runs automatically in the background (`JPMS_SCAN_INTERVAL_HOURS`); `POST /api/admin/review-scan` runs it on demand.
-- Backups: `pg_dump` nightly; on SQLite use Administration → Data → Back up database (restore from the same page).
-- Upgrades: just deploy the new version — the schema is migrated additively on start.
-- SSO/Entra ID swap: see `docs/06-workflow-and-security.md`.
+What makes this safe with several processes (all verified by a stress test, see
+`docs/11-testing-and-roadmap.md`):
+- the schema is created/upgraded under a PostgreSQL advisory lock, so processes that start together do not clash;
+- saving or approving a profile locks that profile's row; two simultaneous saves never overwrite each other;
+- the nightly review scan takes an advisory lock, so only one process sends the notifications;
+- the sign-in throttle and the "who is editing" markers live in the database, and the search index refreshes
+  itself when another process changed a profile.
 
-### Docker (optional pattern)
+Size the pool: `workers × (JPMS_DB_POOL_SIZE + JPMS_DB_MAX_OVERFLOW)` must stay below PostgreSQL's
+`max_connections` (default 100).
 
-```dockerfile
-FROM node:20 AS ui
-WORKDIR /app/frontend
-COPY frontend/package*.json ./ && RUN npm ci
-COPY frontend .
-RUN npm run build
+**Docker (Linux server).** `docker-compose.yml` starts PostgreSQL and the app:
 
-FROM python:3.11-slim
-WORKDIR /app
-COPY backend/requirements.txt backend/
-RUN pip install -r backend/requirements.txt
-COPY backend backend
-COPY scripts scripts
-COPY --from=ui /app/frontend/dist frontend/dist
-WORKDIR /app/backend
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```bash
+cp .env.example .env        # set POSTGRES_PASSWORD (and the LDAP lines if you use Active Directory)
+docker compose up -d --build
+# open http://<server>:8000 and create the administrator
 ```
+The compose file was syntax-checked, but the images were not built or started in the development
+environment (no Docker daemon was available) - run it once in a test environment first.
+
+**Windows installer with PostgreSQL.** Install PostgreSQL, create a database and user, then in
+`config.bat` (Start menu > Job Profiles > Server settings) set
+`JPMS_DATABASE_URL=postgresql+psycopg2://...` and `JP_WORKERS=4`, and restart the server.
+
+**Reverse proxy / HTTPS.** Put nginx, Traefik or IIS (ARR) in front, terminate TLS there and forward to port 8000.
+Passwords travel over plain HTTP otherwise.
+
+**Backups.** PostgreSQL: `pg_dump` on a schedule (the in-app backup/restore buttons are SQLite-only).
+The in-app review scan runs automatically (`JPMS_SCAN_INTERVAL_HOURS`).
+**Upgrades.** Deploy the new version and restart: the schema is migrated additively on start.
+
+## Active Directory (LDAP) sign-in
+
+People type their normal Windows/domain username and password into the sign-in form. The server checks them
+against the domain controller and **never stores domain passwords**. A disabled or locked AD account cannot sign in.
+
+```bash
+JPMS_LDAP_URL=ldaps://dc1.corp.example.com:636,ldaps://dc2.corp.example.com:636   # several = fail-over
+JPMS_LDAP_DOMAIN=corp.example.com                     # users bind as user@corp.example.com
+JPMS_LDAP_BASE_DN=DC=corp,DC=example,DC=com
+JPMS_LDAP_BIND_DN=CN=svc-jpms,OU=Service Accounts,DC=corp,DC=example,DC=com   # read-only service account (recommended)
+JPMS_LDAP_BIND_PASSWORD=...
+JPMS_LDAP_GROUP_MAP={"JPMS-Admins":"admin","JPMS-OA":"oa","JPMS-HR":"hr","JPMS-Managers":"manager"}
+JPMS_LDAP_DEFAULT_ROLE=employee                       # role of domain users in no mapped group; "none" = refuse them
+```
+
+- **Groups -> roles.** Keys are a group name (its CN) or a full group DN; the highest matching role wins. When a group
+  map is configured the directory is the source of truth: a role is recalculated at every sign-in, so removing someone
+  from the AD group demotes them at their next sign-in.
+- **Accounts** are created on first sign-in (marked "AD" in Administration > Users) with their display name, e-mail
+  and - if `employeeID` matches a People record (`JPMS_LDAP_EMPLOYEE_ATTR`) or the e-mail matches - linked to that employee.
+- **Local accounts keep working.** Keep at least one local administrator (the one created at first start) as a
+  break-glass account for when the domain controller is unreachable. A domain account can never take over a local
+  account of the same name.
+- **Signatures.** Approving with a digital signature re-checks the user's domain password against the directory.
+- **Security.** Use `ldaps://` (or `JPMS_LDAP_START_TLS=true`); a plain `ldap://` bind sends the password unencrypted.
+  Use `JPMS_LDAP_CA_FILE` for an internal CA. Nested groups: `JPMS_LDAP_NESTED_GROUPS=true` (AD matching rule in chain).
+  A user disabled in AD keeps an already-issued session until it expires (`JPMS_TOKEN_HOURS`, default 12) - lower that
+  value, or deactivate the user in Administration > Users, for immediate effect.
+- **Windows `config.bat`:** write the JSON group map *without* surrounding quotes, e.g.
+  `set JPMS_LDAP_GROUP_MAP={"JPMS-OA":"oa","JPMS-HR":"hr"}` (and avoid `& | < > ^ %` in values).
+- **Test it.** Administration > Integrations > *Test connection* signs in with the service account and, if you type a
+  username, shows which groups and role that person would get - without needing their password.
+
+*Verification status:* the directory logic is covered by automated tests against ldap3's in-memory directory
+(roles from groups, wrong/empty password, filter-injection attempts, outage handling, local accounts). It has **not**
+been run against a real domain controller; do a pilot with a few accounts first.
 
 ## Verification
 

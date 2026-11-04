@@ -1,0 +1,53 @@
+# One-command server: PostgreSQL + the application.
+#   1. copy .env.example to .env and fill it in (at least POSTGRES_PASSWORD)
+#   2. docker compose up -d --build
+#   3. open http://<server>:8000 and create the administrator account
+# Put an HTTPS reverse proxy (nginx / Traefik / IIS ARR) in front for real use.
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: jpms
+      POSTGRES_USER: jpms
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - jpms-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jpms -d jpms"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-8000}:8000"
+    environment:
+      JPMS_DATABASE_URL: postgresql+psycopg2://jpms:${POSTGRES_PASSWORD}@db:5432/jpms
+      WORKERS: ${WORKERS:-4}
+      JPMS_AUTH_SECRET: ${JPMS_AUTH_SECRET:-}
+      JPMS_PUBLIC_URL: ${JPMS_PUBLIC_URL:-}
+      # Active Directory (optional) - see docs/09-installation-guide.md
+      JPMS_LDAP_URL: ${JPMS_LDAP_URL:-}
+      JPMS_LDAP_DOMAIN: ${JPMS_LDAP_DOMAIN:-}
+      JPMS_LDAP_BASE_DN: ${JPMS_LDAP_BASE_DN:-}
+      JPMS_LDAP_BIND_DN: ${JPMS_LDAP_BIND_DN:-}
+      JPMS_LDAP_BIND_PASSWORD: ${JPMS_LDAP_BIND_PASSWORD:-}
+      JPMS_LDAP_GROUP_MAP: ${JPMS_LDAP_GROUP_MAP:-{}}
+      JPMS_LDAP_DEFAULT_ROLE: ${JPMS_LDAP_DEFAULT_ROLE:-employee}
+      JPMS_LDAP_CA_FILE: ${JPMS_LDAP_CA_FILE:-}
+      # E-mail notifications (optional)
+      JPMS_SMTP_HOST: ${JPMS_SMTP_HOST:-}
+      JPMS_SMTP_PORT: ${JPMS_SMTP_PORT:-587}
+      JPMS_SMTP_USER: ${JPMS_SMTP_USER:-}
+      JPMS_SMTP_PASSWORD: ${JPMS_SMTP_PASSWORD:-}
+      JPMS_SMTP_FROM: ${JPMS_SMTP_FROM:-}
+      JPMS_ANTHROPIC_API_KEY: ${JPMS_ANTHROPIC_API_KEY:-}
+
+volumes:
+  jpms-db:

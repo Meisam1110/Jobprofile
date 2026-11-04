@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from collections import Counter, defaultdict
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
 from .. import models
@@ -45,6 +47,12 @@ class SimilarityIndex:
         self.idf: dict[str, float] = {}
         self.titles: dict[int, str] = {}
         self.dirty = True
+        self.signature: tuple | None = None
+        self.checked_at = 0.0
+
+    @staticmethod
+    def _signature(db: Session) -> tuple:
+        return db.query(func.count(models.JobProfile.id), func.max(models.JobProfile.updated_at)).one()
 
     def build(self, db: Session):
         profiles = (
@@ -62,8 +70,15 @@ class SimilarityIndex:
         self.idf = {term: math.log(n / (1 + freq)) + 1 for term, freq in df.items()}
         self.vectors = docs
         self.dirty = False
+        self.signature = self._signature(db)
+        self.checked_at = time.monotonic()
 
     def ensure(self, db: Session):
+        # With several worker processes a write in another process cannot flip our `dirty` flag, so every few
+        # seconds compare a cheap signature (row count + newest change) of the table with the one we indexed.
+        if not self.dirty and time.monotonic() - self.checked_at > 3:
+            self.checked_at = time.monotonic()
+            self.dirty = self._signature(db) != self.signature
         if self.dirty:
             self.build(db)
 

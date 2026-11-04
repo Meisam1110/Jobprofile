@@ -57,17 +57,19 @@ library are bundled; no internet needed. See `packaging/windows/README.txt`.
 | Compare | Field-by-field diff, competency overlap, side-by-side lists |
 | Import / Export | Excel/CSV bulk import (flexible headers, idempotent re-import), single Word document import, blank Excel template; Word / PDF (Unicode, RTL-aware, Persian verified) / PowerPoint / JSON per profile; Excel / CSV / JSON bulk export |
 | Notifications | In-app inbox, optional SMTP e-mail, webhooks (Microsoft Teams-compatible JSON) |
-| Security | First-run admin setup (no default accounts), PBKDF2 passwords, expiring signed tokens, login throttling, read-only **API keys**, optional **OIDC / Microsoft Entra ID** sign-in, audit log of every change |
+| Security | First-run admin setup (no default accounts), PBKDF2 passwords, expiring signed tokens, login throttling, read-only **API keys**, **Active Directory (LDAP) sign-in** with group-to-role mapping, optional **OIDC / Microsoft Entra ID** sign-in, audit log of every change |
+| Teamwork at scale | Many people edit the **same profile at the same time**: changes are merged automatically, real conflicts are resolved in a dialog; PostgreSQL + multiple server processes for hundreds of users (Docker compose included); final approval reserved for the **OA specialist** |
 | Administration | Users & roles, taxonomy (grades, families, competencies with merge, skills), custom fields, workflow, evaluation scale, integrations, backup / restore, audit log, branding, **Remove all data** |
 | AI | Works offline in *corpus mode* (recommendations mined from your own profiles); set `JPMS_ANTHROPIC_API_KEY` for generative drafting, rewriting, JD conversion and translation |
 
-Roles: **employee < manager < HR < admin**. The UI hides what a role cannot do and the API enforces it.
+Roles: **employee < manager < HR < OA specialist < admin**. The OA specialist gives the **final approval**; the UI hides what a role cannot do and the API enforces it.
 
 ## Configuration (environment variables, prefix `JPMS_`)
 
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | default SQLite file; set a PostgreSQL URL for production |
+| `DATABASE_URL` | default SQLite file; set a PostgreSQL URL for many users (`postgresql+psycopg2://...`) |
+| `LDAP_URL`, `LDAP_DOMAIN`, `LDAP_BASE_DN`, `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD`, `LDAP_GROUP_MAP`, `LDAP_DEFAULT_ROLE`, … | Active Directory sign-in (see `docs/09-installation-guide.md`) |
 | `AUTH_SECRET` | token-signing secret (generated and persisted automatically if unset) |
 | `TOKEN_HOURS` | session lifetime (default 12) |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | optional generative AI |
@@ -81,6 +83,7 @@ Roles: **employee < manager < HR < admin**. The UI hides what a role cannot do a
 
 ```
 backend/    FastAPI app — models, routers, services, tests (pytest)
+Dockerfile, docker-compose.yml, .env.example — server deployment with PostgreSQL
 frontend/   React 18 + TypeScript + Tailwind (Vite)
 packaging/  Offline Windows installer builder
 scripts/    import_excel.py — optional CLI bulk import of your own workbook
@@ -90,7 +93,8 @@ docs/       Architecture, database, API, workflow & security, guides, roadmap
 ## Tests
 
 ```bash
-cd backend && python -m pytest tests/ -q
+cd backend && python -m pytest tests/ -q                       # SQLite
+JPMS_TEST_DATABASE_URL=postgresql+psycopg2://... python -m pytest tests/ -q   # the same suite on PostgreSQL (wipes that database)
 ```
 
 Upgrading from an earlier build: the database is migrated automatically on start.

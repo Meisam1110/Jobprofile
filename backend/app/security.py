@@ -4,7 +4,8 @@
 * API keys (``X-API-Key``) for integrations, stored hashed, with a role (read-only by default).
 * Optional SSO: validate OIDC access tokens (Microsoft Entra ID etc.) when
   ``JPMS_OIDC_ISSUER`` is set — requires ``PyJWT[crypto]``.
-* Roles are ordered: employee < manager < hr < admin. Enforced server-side.
+* Roles are ordered: employee < manager < hr < oa (OA specialist) < admin. Enforced server-side.
+  The final approval of a profile is reserved for one role (default "oa"), see services/workflow.py.
 """
 from __future__ import annotations
 
@@ -14,16 +15,16 @@ import hmac
 import json
 import secrets
 import time
-from collections import defaultdict
 
 from fastapi import Depends, HTTPException, Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import models
 from .config import settings
 from .database import SessionLocal, get_db
 
-ROLE_RANK = {"employee": 0, "manager": 1, "hr": 2, "admin": 3}
+ROLE_RANK = {"employee": 0, "manager": 1, "hr": 2, "oa": 3, "admin": 4}
 ROLES = list(ROLE_RANK)
 PBKDF2_ITERATIONS = 240_000
 
@@ -70,9 +71,13 @@ def get_secret() -> str:
     try:
         row = db.get(models.Setting, "auth_secret")
         if row is None or not row.value.get("v"):
-            row = models.Setting(key="auth_secret", value={"v": secrets.token_hex(32)})
-            db.merge(row)
-            db.commit()
+            # several worker processes may start together: the primary key makes exactly one insert win
+            try:
+                db.add(models.Setting(key="auth_secret", value={"v": secrets.token_hex(32)}))
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+        db.expire_all()
         _secret_cache = db.get(models.Setting, "auth_secret").value["v"]
     finally:
         db.close()
@@ -114,24 +119,31 @@ def parse_token(token: str) -> str | None:
 
 
 # ------------------------------------------------------------ rate limiting
-_failures: dict[str, list[float]] = defaultdict(list)
+# Stored in the database (not in memory) so every worker process sees the same count.
 MAX_FAILURES = 5
 WINDOW_SECONDS = 300
 
 
-def check_login_allowed(key: str) -> None:
-    now = time.time()
-    _failures[key] = [t for t in _failures[key] if now - t < WINDOW_SECONDS]
-    if len(_failures[key]) >= MAX_FAILURES:
+def check_login_allowed(db: Session, key: str) -> None:
+    """Uses the caller's session on purpose: opening a second connection inside a request can exhaust the pool
+    (every request holding one connection while waiting for another) when many people sign in at once."""
+    from datetime import timedelta
+
+    cutoff = models.utcnow() - timedelta(seconds=WINDOW_SECONDS)
+    db.query(models.LoginFailure).filter(models.LoginFailure.at < cutoff).delete()
+    recent = db.query(models.LoginFailure).filter(models.LoginFailure.key == key, models.LoginFailure.at >= cutoff).count()
+    db.commit()
+    if recent >= MAX_FAILURES:
         raise HTTPException(429, "Too many failed sign-in attempts. Try again in a few minutes.")
 
 
-def record_login_failure(key: str) -> None:
-    _failures[key].append(time.time())
+def record_login_failure(db: Session, key: str) -> None:
+    db.add(models.LoginFailure(key=key))
+    db.commit()
 
 
-def clear_login_failures(key: str) -> None:
-    _failures.pop(key, None)
+def clear_login_failures(db: Session, key: str) -> None:
+    db.query(models.LoginFailure).filter(models.LoginFailure.key == key).delete()
 
 
 # ------------------------------------------------------------- current user

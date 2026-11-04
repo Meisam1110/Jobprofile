@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { del, download, fmtDateTime, get, post, upload } from "../../api";
 import { Empty, ErrorBox, Field, Modal, Pager, Section, useAction, useAsync, useAuth } from "../../ui";
 
-interface System { version: string; database: string; ai_configured: boolean; ai_model: string | null; smtp_configured: boolean; sso_enabled: boolean; scan_interval_hours: number; last_scan: { at: string | null; result: { review_due: number; expired: number } | null }; counts: Record<string, number> }
+interface System { version: string; database: string; ai_configured: boolean; ai_model: string | null; smtp_configured: boolean; sso_enabled: boolean; ldap_enabled?: boolean; ldap_server?: string; ldap_default_role?: string; ldap_group_mappings?: number; scan_interval_hours: number; last_scan: { at: string | null; result: { review_due: number; expired: number } | null }; counts: Record<string, number> }
 interface Hook { id: number; name: string; url: string; events: string[]; has_secret: boolean; last_status: string; last_attempt: string | null }
 
 export function IntegrationsTab() {
@@ -21,6 +21,8 @@ export function IntegrationsTab() {
             <div className="flex items-center justify-between rounded-lg bg-plane p-3"><dt>Generative AI (Claude API){s.ai_model && <span className="ml-1 text-xs text-ink-muted">{s.ai_model}</span>}</dt><dd>{badge(s.ai_configured, "Configured", "Library mode — set JPMS_ANTHROPIC_API_KEY")}</dd></div>
             <div className="flex items-center justify-between rounded-lg bg-plane p-3"><dt>E-mail notifications (SMTP)</dt><dd>{badge(s.smtp_configured, "Configured", "Not configured — set JPMS_SMTP_HOST")}</dd></div>
             <div className="flex items-center justify-between rounded-lg bg-plane p-3"><dt>Single sign-on (Entra ID / OIDC)</dt><dd>{badge(s.sso_enabled, "Enabled", "Off — set JPMS_OIDC_ISSUER")}</dd></div>
+            <div className="rounded-lg bg-plane p-3"><div className="flex items-center justify-between"><dt>Active Directory sign-in (LDAP)</dt><dd>{badge(!!s.ldap_enabled, "Enabled", "Off — set JPMS_LDAP_URL")}</dd></div>
+              {s.ldap_enabled && <LdapTest server={s.ldap_server ?? ""} mappings={s.ldap_group_mappings ?? 0} defaultRole={s.ldap_default_role ?? "employee"} />}</div>
             <div className="flex items-center justify-between rounded-lg bg-plane p-3"><dt>Database · version</dt><dd className="text-xs">{s.database} · v{s.version}</dd></div>
             <div className="rounded-lg bg-plane p-3 md:col-span-2"><dt className="text-xs font-semibold uppercase text-ink-muted">Records</dt><dd className="mt-1 flex flex-wrap gap-x-5 gap-y-1">{Object.entries(s.counts).map(([k, v]) => <span key={k}><b>{v.toLocaleString()}</b> {k.replaceAll("_", " ")}</span>)}</dd></div>
           </dl>
@@ -38,6 +40,20 @@ export function IntegrationsTab() {
         <p className="mt-1 text-xs text-ink-muted">Leave all unticked to receive every event.</p>
         <button className="btn-brand mt-3" disabled={busy || !f.url.trim()} onClick={async () => { const r = await run(() => post("/api/admin/webhooks", f), "Webhook added"); if (r) { setF({ name: "", url: "", secret: "", events: [] }); hooks.reload(); } }}>Add webhook</button>
       </Section>
+    </div>
+  );
+}
+
+function LdapTest({ server, mappings, defaultRole }: { server: string; mappings: number; defaultRole: string }) {
+  const { busy, run } = useAction();
+  const [name, setName] = useState("");
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  return (
+    <div className="mt-2 text-xs text-ink-secondary">
+      <div>Server {server} · {mappings} group mapping{mappings === 1 ? "" : "s"} · default role {defaultRole}</div>
+      <div className="mt-2 flex gap-2"><input className="input" placeholder="Domain username to look up (optional)" value={name} onChange={(e) => setName(e.target.value)} aria-label="Directory user to test" />
+        <button className="btn-ghost whitespace-nowrap" disabled={busy} onClick={async () => { const r = await run(() => post<{ ok: boolean; message: string }>("/api/admin/ldap/test", { username: name })); if (r) setResult(r); }}>Test connection</button></div>
+      {result && <div role="status" className={`mt-2 rounded-lg p-2 ${result.ok ? "bg-green-50 text-green-900" : "bg-red-50 text-red-900"}`}>{result.message}</div>}
     </div>
   );
 }

@@ -4,7 +4,11 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from .config import settings
 
 connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
-engine = create_engine(settings.database_url, connect_args=connect_args)
+if settings.database_url.startswith("sqlite"):
+    engine = create_engine(settings.database_url, connect_args=connect_args)
+else:  # PostgreSQL & co: a pool per worker process, dead connections are detected and replaced
+    engine = create_engine(settings.database_url, pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow,
+                           pool_pre_ping=True, pool_recycle=1800)
 
 if settings.database_url.startswith("sqlite"):
 
@@ -38,6 +42,18 @@ def migrate() -> list[str]:
     Lets an installed database keep its data when a new version adds fields
     (only additive changes — columns are never dropped or retyped).
     """
+    if engine.dialect.name != "postgresql":
+        return _migrate()
+    # Several worker processes start at the same time: let exactly one run the migration.
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as lock:
+        lock.execute(text("SELECT pg_advisory_lock(7305000)"))
+        try:
+            return _migrate()
+        finally:
+            lock.execute(text("SELECT pg_advisory_unlock(7305000)"))
+
+
+def _migrate() -> list[str]:
     Base.metadata.create_all(bind=engine)
     added: list[str] = []
     inspector = inspect(engine)

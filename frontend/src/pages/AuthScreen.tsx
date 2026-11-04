@@ -4,7 +4,7 @@ import { Session } from "../types";
 import { ErrorBox } from "../ui";
 
 /** First-run setup (create the administrator) or sign-in. */
-export default function AuthScreen({ initialized, orgName, appName, onSession }: { initialized: boolean; orgName: string; appName: string; onSession: (s: Session) => void }) {
+export default function AuthScreen({ initialized, ldap, orgName, appName, onSession }: { initialized: boolean; ldap?: boolean; orgName: string; appName: string; onSession: (s: Session) => void }) {
   const [username, setUsername] = useState("");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -50,7 +50,7 @@ export default function AuthScreen({ initialized, orgName, appName, onSession }:
         <form className="p-8" onSubmit={submit}>
           <h1 className="text-lg font-bold">{initialized ? "Sign in" : "Welcome — set up your system"}</h1>
           <p className="mb-4 text-xs text-ink-muted">
-            {initialized ? "Use the account your administrator created for you." : "No accounts exist yet. Create the first administrator; you can add everyone else afterwards."}
+            {initialized ? (ldap ? "Sign in with your company (Windows / Active Directory) username and password." : "Use the account your administrator created for you.") : "No accounts exist yet. Create the first administrator; you can add everyone else afterwards."}
           </p>
           <label className="label" htmlFor="username">Username</label>
           <input id="username" className="input mb-3" autoFocus autoComplete="username" required minLength={initialized ? 1 : 3} value={username} onChange={(e) => setUsername(e.target.value)} />

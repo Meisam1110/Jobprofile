@@ -83,7 +83,7 @@ def test_sso_users_can_sign_workflow_actions_by_identity(client, users, monkeypa
     private, public = _rsa_pair()
     monkeypatch.setattr(config.settings, "oidc_issuer", "https://login.example.com/tenant/v2.0")
     monkeypatch.setattr(config.settings, "oidc_audience", "")
-    monkeypatch.setattr(config.settings, "oidc_role_map", '{"Boss": "admin"}')
+    monkeypatch.setattr(config.settings, "oidc_role_map", '{"Boss": "oa"}')
     monkeypatch.setattr(oidc, "_client", lambda: type("C", (), {"get_signing_key_from_jwt": lambda self, t: type("K", (), {"key": public})()})())
     tok = jwt.encode({"iss": config.settings.oidc_issuer, "exp": int(time.time()) + 600, "preferred_username": "sso.admin@example.com", "roles": ["Boss"]}, private, algorithm="RS256")
     h = {"Authorization": f"Bearer {tok}"}

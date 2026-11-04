@@ -32,7 +32,16 @@ INSTALL
 USE
   Double-click the "Job Profiles" desktop icon. If the server is not running
   it is started for you, then your browser opens.
-  Add users in Administration > Users (roles: employee, manager, HR, admin).
+  Add users in Administration > Users (roles: employee, manager, HR, OA specialist, admin).
+  The final approval of every profile is reserved for the OA specialist.
+  Several people can edit the same profile at the same time; changes are merged.
+
+MANY USERS / ACTIVE DIRECTORY
+  config.bat (Start menu > Job Profiles > Server settings) can point the system at a
+  PostgreSQL database (JPMS_DATABASE_URL, JP_WORKERS=4) and at Active Directory
+  (JPMS_LDAP_URL, JPMS_LDAP_BASE_DN, JPMS_LDAP_GROUP_MAP ...). See docs\09-installation-guide.md
+  in the source package. Keep the local administrator as a fallback when the domain
+  controller is unreachable.
 
 SETTINGS
   Start menu > Job Profiles > Server settings (opens config.bat in Notepad).

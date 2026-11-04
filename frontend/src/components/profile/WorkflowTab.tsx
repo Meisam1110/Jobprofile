@@ -1,13 +1,13 @@
 /** Approval workflow, quality gate, change requests and the activity trail. */
 import { useState } from "react";
-import { fmtDateTime, get, post } from "../../api";
+import { fmtDateTime, get, post, roleLabel } from "../../api";
 import { ChangeRequest, ProfileDetail, WorkflowEvent } from "../../types";
 import { Empty, ErrorBox, Field, Modal, Section, StatusPill, useAction, useAsync, useTaxonomy } from "../../ui";
 
-interface Options { status: string; actions: { action: string; target: string; needs_signature: boolean }[] }
+interface Options { status: string; actions: { action: string; target: string; needs_signature: boolean }[]; final_approval_role?: string; final_approval_strict?: boolean }
 interface Gate { blocking: string[]; warnings: string[]; ok: boolean }
 
-const LABEL: Record<string, string> = { submit: "Submit for approval", approve: "Approve", reject: "Return to draft", withdraw: "Withdraw from review", archive: "Archive", restore: "Restore", force_publish: "Publish immediately (admin)" };
+const LABEL: Record<string, string> = { submit: "Submit for approval", approve: "Approve", reject: "Return to draft", withdraw: "Withdraw from review", archive: "Archive", restore: "Restore", force_publish: "Publish immediately (final approver)" };
 const NEEDS_COMMENT = new Set(["reject", "force_publish"]);
 
 export function WorkflowTab({ p, events, onChanged, reloadEvents }: { p: ProfileDetail; events: WorkflowEvent[]; onChanged: () => void; reloadEvents: () => void }) {
@@ -28,8 +28,9 @@ export function WorkflowTab({ p, events, onChanged, reloadEvents }: { p: Profile
   async function act(action: string, needsSig: boolean) {
     setError("");
     if (NEEDS_COMMENT.has(action) && !comment.trim()) return setError("Please write a comment explaining this action.");
-    const r = await run(() => post(`/api/profiles/${p.id}/workflow`, { action, comment, password }), action === "approve" && needsSig ? "Signed and published" : "Done");
+    const r = await run(() => post(`/api/profiles/${p.id}/workflow`, { action, comment, password, expected_status: p.status }), action === "approve" && needsSig ? "Signed and published" : "Done");
     if (r) { setComment(""); setPassword(""); onChanged(); reloadEvents(); options.reload(); }
+    else { onChanged(); options.reload(); } // a failed action may mean someone else already acted: show the current state
   }
   async function addComment() {
     if (!comment.trim()) return;
@@ -61,6 +62,7 @@ export function WorkflowTab({ p, events, onChanged, reloadEvents }: { p: Profile
           </div>
         )}
 
+        {options.data?.final_approval_role && <p className="mb-3 rounded-lg bg-plane p-2 text-xs text-ink-secondary">Final approval (publishing) is given by the <b>{roleLabel(options.data.final_approval_role)}</b>{options.data.final_approval_strict !== false && " only"}. Until then the changes stay in review.</p>}
         {acts.length === 0 ? <p className="text-sm text-ink-muted">You have no workflow actions available for this profile at “{p.status}”.</p> : (
           <div>
             <Field label="Comment" hint="Required when returning to draft or publishing immediately."><textarea className="input" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Add context for the next reviewer or the author" /></Field>

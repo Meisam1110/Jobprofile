@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api", tags=["inbox"], dependencies=[Depends(get_curr
 def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Profiles waiting for the current user's action, plus their own drafts."""
     cfg = get_setting(db, "workflow")
-    actionable = [s for s in wf.all_stages(cfg) if user.at_least(wf.stage_role(cfg, s))]
+    actionable = [s for s in wf.all_stages(cfg) if wf.may_act(cfg, user.role, *wf.stage_actor_role(cfg, s))]
     waiting = []
     if actionable:
         rows = (db.query(models.JobProfile).options(joinedload(models.JobProfile.grade), joinedload(models.JobProfile.division))

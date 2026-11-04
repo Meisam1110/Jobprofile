@@ -1,13 +1,14 @@
 import { useState } from "react";
-import { del, fmtDateTime, get, patch, post } from "../../api";
+import { del, fmtDateTime, get, patch, post, roleLabel } from "../../api";
 import { Employee, Paged, UserRecord } from "../../types";
 import { Empty, ErrorBox, Field, Modal, Section, useAction, useAsync, useAuth } from "../../ui";
 
 const ROLE_HELP: Record<string, string> = {
   employee: "View profiles, own career & skills, suggest changes",
   manager: "+ review early workflow stages, see people, reports and talent insight",
-  hr: "+ create / edit / import profiles, manage org data, publish",
-  admin: "+ users, API keys, workflow, taxonomy, backup and audit",
+  hr: "+ create / edit / import profiles, manage org data, give the intermediate approvals",
+  oa: "+ the FINAL approval: only the OA specialist publishes (and signs) profiles",
+  admin: "+ users, API keys, workflow, taxonomy, backup and audit (cannot publish)",
 };
 
 export function UsersTab() {
@@ -21,9 +22,9 @@ export function UsersTab() {
       <ErrorBox message={users.error} />
       <table className="w-full text-sm"><thead><tr><th className="th pl-0">User</th><th className="th">Role</th><th className="th">Last sign-in</th><th className="th">Status</th><th /></tr></thead>
         <tbody>{users.data?.map((u) => (
-          <tr key={u.id} className="border-t border-black/5"><td className="td pl-0"><div className="font-medium">{u.full_name || u.username}</div><div className="text-xs text-ink-muted">{u.username}{u.email && ` · ${u.email}`}</div></td><td className="td capitalize">{u.role}</td><td className="td text-xs text-ink-muted">{fmtDateTime(u.last_login)}</td><td className="td">{u.is_active ? <span className="text-green-800">Active</span> : <span className="text-ink-muted">Disabled</span>}</td>
+          <tr key={u.id} className="border-t border-black/5"><td className="td pl-0"><div className="font-medium">{u.full_name || u.username}</div><div className="text-xs text-ink-muted">{u.username}{u.email && ` · ${u.email}`}</div></td><td className="td">{roleLabel(u.role)}{u.auth_source === "ldap" && <span className="ml-1 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900" title="Signs in with the Active Directory account; role follows the AD groups">AD</span>}</td><td className="td text-xs text-ink-muted">{fmtDateTime(u.last_login)}</td><td className="td">{u.is_active ? <span className="text-green-800">Active</span> : <span className="text-ink-muted">Disabled</span>}</td>
             <td className="td text-right">{isAdmin && <button className="text-xs text-series-1 hover:underline" disabled={busy} onClick={() => setEditing(u)}>Edit</button>}</td></tr>))}</tbody></table>
-      <div className="mt-3 grid gap-1 text-xs text-ink-muted md:grid-cols-2">{Object.entries(ROLE_HELP).map(([r, t]) => <div key={r}><b className="capitalize text-ink-secondary">{r}:</b> {t}</div>)}</div>
+      <div className="mt-3 grid gap-1 text-xs text-ink-muted md:grid-cols-2">{Object.entries(ROLE_HELP).map(([r, t]) => <div key={r}><b className="text-ink-secondary">{roleLabel(r)}:</b> {t}</div>)}</div>
       {editing && <UserForm u={editing === "new" ? null : editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); users.reload(); }} run={run} />}
     </Section>
   );
@@ -41,10 +42,11 @@ function UserForm({ u, onClose, onDone, run }: { u: UserRecord | null; onClose: 
     <Modal title={u ? `Edit ${u.username}` : "Add user"} onClose={onClose}>
       <div className="grid gap-x-3 md:grid-cols-2">
         <Field label="Username"><input className="input" disabled={!!u} value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} autoComplete="off" /></Field>
-        <Field label="Role"><select className="input" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>{Object.keys(ROLE_HELP).map((r) => <option key={r}>{r}</option>)}</select></Field>
+        <Field label="Role"><select className="input" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>{Object.keys(ROLE_HELP).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}</select></Field>
         <Field label="Full name"><input className="input" value={f.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} /></Field>
         <Field label="Email (for notifications)"><input className="input" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
-        <Field label={u ? "New password (leave empty to keep)" : "Password (8+ characters)"}><input className="input" type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>
+        {u?.auth_source === "ldap" ? <div className="mb-3 rounded-lg bg-blue-50 p-2 text-xs text-blue-900 md:col-span-2">This person signs in with their Active Directory account — there is no local password. If AD group mapping is configured, their role is reset from AD groups at every sign-in.</div> : null}
+        {u?.auth_source !== "ldap" && <Field label={u ? "New password (leave empty to keep)" : "Password (8+ characters)"}><input className="input" type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>}
         <Field label="Linked employee record" hint="Lets the person see their own career page"><input className="input" placeholder={f.employee_id ? `Linked (#${f.employee_id})` : "Search employees…"} value={empQ} onChange={(e) => setEmpQ(e.target.value)} />
           {emps.data && emps.data.items.length > 0 && <div className="mt-1 rounded-lg border border-black/10 bg-white">{emps.data.items.map((e) => <button key={e.id} type="button" className="block w-full px-3 py-1.5 text-left text-sm hover:bg-plane" onClick={() => { setF({ ...f, employee_id: e.id }); setEmpQ(""); }}>{e.full_name} <span className="text-xs text-ink-muted">{e.employee_no}</span></button>)}</div>}
           {f.employee_id && <button type="button" className="mt-1 text-xs text-status-critical hover:underline" onClick={() => setF({ ...f, employee_id: null })}>Unlink</button>}</Field>

@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import ValidationError
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .. import models, schemas
@@ -29,6 +29,7 @@ from ..services.profilesvc import (
     serialize_profile,
     validate_custom_fields,
 )
+from ..services.merge import changed_paths, merge3
 from ..services.settingsvc import get_setting
 from ..services.similarity import INDEX, check_title
 from ..services.versioning import audit, content_hash, snapshot
@@ -52,6 +53,20 @@ DETAIL_OPTIONS = LIST_OPTIONS + [
     selectinload(models.JobProfile.translations),
     selectinload(models.JobProfile.workflow_events),
 ]
+
+
+def lock_profile(db: Session, profile_id: int) -> None:
+    """Serialise concurrent writers of one profile.
+
+    PostgreSQL: a row lock (SELECT ... FOR UPDATE). SQLite has one writer at a time, but a transaction that first READS and
+    later tries to WRITE fails with "database is locked" if somebody committed in between; so end the read snapshot that
+    authentication started and take the write lock right away (waiting up to the busy timeout for the other writer).
+    Without this, two simultaneous saves could both pass the version check and the second would overwrite the first."""
+    if db.get_bind().dialect.name == "sqlite":
+        db.commit()
+        db.execute(text("UPDATE job_profiles SET id = id WHERE id = :i"), {"i": profile_id})
+    else:
+        db.query(models.JobProfile.id).filter(models.JobProfile.id == profile_id).with_for_update().first()
 
 
 def load_profile(db: Session, profile_id: int) -> models.JobProfile:
@@ -204,13 +219,41 @@ def update_profile(
     """Partial update: keys that are omitted keep their current value; child
     lists (responsibilities, kpis, ...) are replaced only when provided."""
     write_allowed(user)
+    lock_profile(db, profile_id)
     profile = load_profile(db, profile_id)
     if profile.status == "Archived":
         raise HTTPException(409, "Archived profiles cannot be edited - restore it first")
     before = serialize_profile(profile)
     note = str(payload.get("change_note") or "Updated")
     reapproval = bool(payload.get("reapproval", True))
-    merged = {**before, **{k: v for k, v in payload.items() if k in schemas.ProfileCreate.model_fields}}
+    incoming = {k: v for k, v in payload.items() if k in schemas.ProfileCreate.model_fields}
+    merge_info = None
+    base_version = payload.get("base_version")
+    if base_version is not None and int(base_version) < (profile.version or 0):
+        # Somebody saved since this editor loaded the profile: 3-way merge instead of overwriting.
+        base_row = db.query(models.ProfileVersion).filter_by(profile_id=profile.id, version_no=int(base_version)).first()
+        if base_row is None:
+            raise HTTPException(409, {"code": "stale", "message": "This profile was changed by someone else. Reload it and apply your changes again.",
+                                      "current_version": profile.version})
+        dump = lambda d: _validate(d).model_dump(mode="json")
+        base_d, cur_d = dump(base_row.snapshot), dump(before)
+        mine_d = dump({**base_d, **incoming})
+        merged_d, conflicts = merge3(base_d, cur_d, mine_d)
+        others = [r.changed_by for r in db.query(models.ProfileVersion).filter(models.ProfileVersion.profile_id == profile.id,
+                  models.ProfileVersion.version_no > int(base_version)).order_by(models.ProfileVersion.version_no).all()]
+        others = [o for o in dict.fromkeys(others) if o]
+        names_by_user = {u.username: (u.full_name or u.username) for u in db.query(models.User).filter(models.User.username.in_(others)).all()} if others else {}
+        other_names = [names_by_user.get(o, o) for o in others]
+        if conflicts:
+            raise HTTPException(409, {"code": "conflict", "current_version": profile.version, "changed_by": others, "changed_by_names": other_names,
+                                      "message": f"{', '.join(other_names) or 'Someone'} changed the same fields while you were editing.",
+                                      "conflicts": conflicts, "merged": merged_d})
+        merge_info = {"from_version": int(base_version), "to_version": profile.version, "changed_by": others, "changed_by_names": other_names,
+                      "their_fields": changed_paths(base_d, cur_d)}
+        note = f"{note} (merged with changes by {', '.join(others) or 'a colleague'})"
+        merged = {**before, **merged_d}
+    else:
+        merged = {**before, **incoming}
     data = _validate(merged)
     if data.job_code and data.job_code != profile.job_code:
         ensure_unique_job_code(db, data.job_code, exclude_id=profile.id)
@@ -247,7 +290,9 @@ def update_profile(
     notif.emit_event(db, "profile.updated", f"'{profile.job_title}' was updated by {user.username}", {"id": profile.id})
     db.commit()
     INDEX.dirty = True
-    return detail(load_profile(db, profile_id))
+    out = detail(load_profile(db, profile_id))
+    out.merge_info = merge_info
+    return out
 
 
 @router.post("/{profile_id}/duplicate", response_model=schemas.ProfileDetail, status_code=201)
@@ -540,6 +585,39 @@ def save_evaluation(profile_id: int, payload: dict = Body(...), db: Session = De
     return profile.evaluation
 
 
+# ---------------------------------------------------------------- presence
+PRESENCE_SECONDS = 45
+
+
+@router.post("/{profile_id}/presence")
+def presence_heartbeat(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    """Called every ~20 s by the editor: records that this user is editing and returns who else is."""
+    if user.via == "api_key":
+        raise HTTPException(403, "Presence is for interactive users")
+    load_profile(db, profile_id)
+    now = models.utcnow()
+    row = db.query(models.ProfilePresence).filter_by(profile_id=profile_id, username=user.username).first()
+    if row is None:
+        db.add(models.ProfilePresence(profile_id=profile_id, username=user.username, full_name=user.full_name, last_seen=now))
+    else:
+        row.last_seen = now
+    db.query(models.ProfilePresence).filter(models.ProfilePresence.last_seen < now - timedelta(minutes=10)).delete()
+    db.commit()
+    return _others_editing(db, profile_id, user.username)
+
+
+@router.get("/{profile_id}/presence")
+def presence_list(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    return _others_editing(db, profile_id, user.username)
+
+
+def _others_editing(db: Session, profile_id: int, me: str) -> dict:
+    since = models.utcnow() - timedelta(seconds=PRESENCE_SECONDS)
+    rows = db.query(models.ProfilePresence).filter(models.ProfilePresence.profile_id == profile_id,
+                                                   models.ProfilePresence.username != me, models.ProfilePresence.last_seen >= since).all()
+    return {"editing": [{"username": r.username, "full_name": r.full_name or r.username} for r in rows]}
+
+
 # ----------------------------------------------------------------- workflow
 @router.get("/{profile_id}/workflow", response_model=list[schemas.WorkflowEventOut])
 def workflow_history(profile_id: int, db: Session = Depends(get_db)):
@@ -555,20 +633,22 @@ def workflow_options(profile_id: int, db: Session = Depends(get_db), user: Curre
     actions = []
     for action in ("submit", "approve", "reject", "withdraw", "archive", "restore", "force_publish"):
         try:
-            target, min_role, needs_sig = wf.plan(cfg, profile.status, action)
+            target, min_role, needs_sig, final = wf.plan(cfg, profile.status, action)
         except HTTPException:
             continue
-        allowed = (user.at_least("hr") or profile.created_by == user.username) if action == "withdraw" else user.at_least(min_role)
+        allowed = (user.at_least("hr") or profile.created_by == user.username) if action == "withdraw" else wf.may_act(cfg, user.role, min_role, final)
         if user.via == "api_key" and user.role == "employee":
             allowed = False
         if allowed:
             actions.append({"action": action, "target": target, "needs_signature": needs_sig})
-    return {"status": profile.status, "actions": actions, "stages": [s for s in cfg["stages"]]}
+    return {"status": profile.status, "actions": actions, "stages": [s for s in cfg["stages"]],
+            "final_approval_role": wf.final_role(cfg), "final_approval_strict": cfg.get("final_approval_strict", True)}
 
 
 @router.post("/{profile_id}/workflow", response_model=schemas.ProfileDetail)
 def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     write_allowed(user)
+    lock_profile(db, profile_id)
     profile = load_profile(db, profile_id)
     action = payload.action
     comment = payload.comment.strip()
@@ -581,13 +661,17 @@ def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Sessio
         db.commit()
         return detail(load_profile(db, profile_id))
 
+    if payload.expected_status and payload.expected_status != profile.status:
+        raise HTTPException(409, {"code": "stale_status", "current_status": profile.status,
+                                  "message": f"The profile is now '{profile.status}' - someone else already acted on it. Reload to see the current state."})
     cfg = get_setting(db, "workflow")
-    target, min_role, needs_sig = wf.plan(cfg, profile.status, action)
+    target, min_role, needs_sig, final = wf.plan(cfg, profile.status, action)
     if action == "withdraw":
         if not (user.at_least("hr") or profile.created_by == user.username):
             raise HTTPException(403, "Only the author or HR can withdraw a profile from review")
-    elif not user.at_least(min_role):
-        raise HTTPException(403, f"'{action}' at '{profile.status}' requires role '{min_role}' or higher")
+    elif not wf.may_act(cfg, user.role, min_role, final):
+        needed = f"the '{min_role}' role" if final and cfg.get("final_approval_strict", True) else f"role '{min_role}' or higher"
+        raise HTTPException(403, f"'{action}' at '{profile.status}' requires {needed}" + (" (final approval)" if final else ""))
     if action in ("reject", "force_publish") and not comment:
         raise HTTPException(422, "A comment is required for this action")
     if action == "submit":
@@ -606,6 +690,15 @@ def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Sessio
 
             if not payload.password or not verify_password(payload.password, row.password_hash):
                 raise HTTPException(403, "Digital signature failed: re-enter your password to sign")
+        elif row is not None and row.auth_source == "ldap":
+            from ..services import ldapauth
+
+            try:
+                ok = bool(payload.password) and ldapauth.authenticate(row.username, payload.password) is not None
+            except ldapauth.LdapUnavailable:
+                raise HTTPException(503, "The directory is not reachable, so the signature cannot be verified right now")
+            if not ok:
+                raise HTTPException(403, "Digital signature failed: re-enter your domain password to sign")
         signature = content_hash(profile)
 
     previous = profile.status
@@ -626,9 +719,10 @@ def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Sessio
 
     title = profile.job_title
     if target in wf.all_stages(cfg):
-        stage_min = wf.stage_role(cfg, target)
+        stage_min, stage_final = wf.stage_actor_role(cfg, target)
         kind = "manager_review" if stage_min == "manager" else "approval_pending"
-        notif.notify_role(db, stage_min, kind, f"'{title}' is waiting for your review at '{target}'", profile.id, exclude=user.username)
+        notif.notify_role(db, stage_min, kind, f"'{title}' is waiting for your review at '{target}'", profile.id, exclude=user.username,
+                          exact=stage_final and cfg.get("final_approval_strict", True))
     if action == "reject":
         _notify_owner(db, profile, "profile_rejected", f"'{title}' was returned to Draft by {user.username}: {comment}", exclude=user.username)
     if target == "Published":

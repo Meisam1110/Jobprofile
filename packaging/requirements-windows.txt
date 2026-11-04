@@ -12,3 +12,5 @@ python-pptx>=1.0
 pypdf>=4.0
 uharfbuzz>=0.40
 PyJWT[crypto]>=2.8
+ldap3>=2.9
+psycopg2-binary>=2.9

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { get, post } from "../api";
+import { atLeast, get, post } from "../api";
 import { AIResult } from "../types";
 import { ErrorBox, ResultView, useAction, useAsync, useAuth } from "../ui";
 
@@ -39,7 +39,7 @@ export default function Assistant() {
     const r = await run(() => post<AIResult>("/api/ai", body));
     if (r) setResult(r);
   }
-  const canCreate = user.role === "hr" || user.role === "admin";
+  const canCreate = atLeast(user.role, "hr");
 
   return (
     <div className="space-y-4">

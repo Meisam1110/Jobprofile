@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom";
-import { atLeast, get, getSession, post, setSession } from "./api";
+import { atLeast, get, getSession, post, roleLabel, setSession } from "./api";
 import Admin from "./pages/Admin";
 import Approvals from "./pages/Approvals";
 import Assistant from "./pages/Assistant";
@@ -17,7 +17,7 @@ import Repository from "./pages/Repository";
 import { Notification, Session, Taxonomy, UserRecord } from "./types";
 import { AuthContext, ErrorBox, Loading, Modal, TaxonomyContext, ToastProvider, useAction, useDebounced, useToast } from "./ui";
 
-interface AuthStatus { initialized: boolean; app_name: string; org_name: string; sso_enabled: boolean; ai_configured: boolean }
+interface AuthStatus { initialized: boolean; app_name: string; org_name: string; sso_enabled: boolean; ldap_enabled?: boolean; ai_configured: boolean }
 
 const NAV: { to: string; label: string; icon: string; min: string }[] = [
   { to: "/", label: "Dashboard", icon: "📊", min: "employee" },
@@ -58,7 +58,7 @@ export default function App() {
   if (!status) return <Loading text="Connecting…" />;
 
   const startSession = (s: Session) => { setSession(s); setSessionState(s); loadStatus(); };
-  if (!session) return <ToastProvider><AuthScreen initialized={status.initialized} orgName={status.org_name} appName={status.app_name} onSession={startSession} /></ToastProvider>;
+  if (!session) return <ToastProvider><AuthScreen initialized={status.initialized} ldap={!!status.ldap_enabled} orgName={status.org_name} appName={status.app_name} onSession={startSession} /></ToastProvider>;
 
   return (
     <ToastProvider>
@@ -96,7 +96,7 @@ function Authenticated({ session, status, onLogout, onUser, onStatus }: { sessio
             </nav>
             <div className="border-t border-white/10 p-3 text-xs">
               <div className="truncate font-semibold">{user.full_name || user.username}</div>
-              <div className="capitalize text-white/60">{user.role}</div>
+              <div className="text-white/60">{roleLabel(user.role)}</div>
               <div className="mt-2 flex gap-1.5">
                 <button className="flex-1 rounded-md bg-white/10 px-2 py-1 text-white/80 hover:bg-white/20" onClick={() => setShowPassword(true)}>Password</button>
                 <button className="flex-1 rounded-md bg-white/10 px-2 py-1 text-white/80 hover:bg-white/20" onClick={onLogout}>Sign out</button>

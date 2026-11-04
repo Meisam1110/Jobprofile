@@ -97,7 +97,7 @@ def test_quality_gate_blocks_incomplete_submission(client, users):
 
 
 def test_full_workflow_with_signature(client, users):
-    hr, mgr, emp, admin = users["hr"], users["manager"], users["employee"], users["admin"]
+    hr, mgr, emp, admin, oa = users["hr"], users["manager"], users["employee"], users["admin"], users["oa"]
     p = new_profile(client, hr, "Workflow Role")
     pid = p["id"]
     wf = lambda who, action, **kw: client.post(f"/api/profiles/{pid}/workflow", json={"action": action, **kw}, headers=who)
@@ -112,14 +112,15 @@ def test_full_workflow_with_signature(client, users):
     assert wf(mgr, "approve").json()["status"] == "Organization Design Review"
     assert wf(hr, "approve").json()["status"] == "Compensation Review"
     assert wf(hr, "approve").json()["status"] == "Executive Approval"
-    assert wf(hr, "approve").status_code == 403                  # executive stage is admin-only
-    assert wf(admin, "approve").status_code == 403               # publishing requires a signature...
-    assert wf(admin, "approve", password="wrong-password").status_code == 403
-    done = wf(admin, "approve", password=PASSWORD, comment="Approved by the board").json()
+    assert wf(hr, "approve").status_code == 403                  # the final approval is reserved for the OA specialist
+    assert wf(admin, "approve", password=PASSWORD).status_code == 403   # ...even an administrator cannot publish
+    assert wf(oa, "approve").status_code == 403                  # publishing requires a signature...
+    assert wf(oa, "approve", password="wrong-password").status_code == 403
+    done = wf(oa, "approve", password=PASSWORD, comment="Approved by the OA specialist").json()
     assert done["status"] == "Published" and done["approved_date"] and done["next_review_date"]
     events = client.get(f"/api/profiles/{pid}/workflow", headers=hr).json()
     signed = [e for e in events if e["signature"]]
-    assert signed and len(signed[0]["signature"]) == 64 and signed[0]["actor"] == "boss"
+    assert signed and len(signed[0]["signature"]) == 64 and signed[0]["actor"] == "oa1" and signed[0]["actor_role"] == "oa"
     assert wf(hr, "submit").status_code == 400                   # cannot resubmit a published profile
 
 
@@ -156,12 +157,13 @@ def test_grade_and_competency_change_notifications(client, users):
     assert {"grade_changed", "competency_changed"} <= kinds
 
 
-def test_force_publish_needs_admin_comment_and_signature(client, users):
+def test_force_publish_is_reserved_for_the_final_approver(client, users):
     p = new_profile(client, users["hr"], "Force Published")
     wf = lambda who, **kw: client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "force_publish", **kw}, headers=who)
     assert wf(users["hr"], comment="x", password=PASSWORD).status_code == 403
-    assert wf(users["admin"], password=PASSWORD).status_code == 422
-    assert wf(users["admin"], comment="Urgent", password=PASSWORD).json()["status"] == "Published"
+    assert wf(users["admin"], comment="Urgent", password=PASSWORD).status_code == 403   # admin is not the final approver
+    assert wf(users["oa"], password=PASSWORD).status_code == 422                       # a reason is mandatory
+    assert wf(users["oa"], comment="Urgent", password=PASSWORD).json()["status"] == "Published"
 
 
 def test_workflow_options_reflect_role(client, users):
@@ -285,3 +287,30 @@ def test_listing_filters_sorting_and_escape(client, users):
     titles = [i["job_title"] for i in page["items"]]
     assert titles == sorted(titles, reverse=True) and page["page_size"] == 3
     assert client.get("/api/profiles", params={"page_size": 1000}, headers=hr).status_code == 422
+
+
+def test_final_approver_is_configurable_and_listed_in_options(client, users):
+    admin, hr, oa = users["admin"], users["hr"], users["oa"]
+    cfg = client.get("/api/admin/workflow", headers=admin).json()
+    assert cfg["final_approval_role"] == "oa" and cfg["final_approval_strict"] is True
+    p = new_profile(client, hr, "Final Approver Role")
+    client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "submit"}, headers=oa)
+    # walk to the last stage as OA
+    for _ in range(10):
+        if client.get(f"/api/profiles/{p['id']}", headers=hr).json()["status"] == "Executive Approval":
+            break
+        client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "approve"}, headers=oa)
+    opts = lambda who: client.get(f"/api/profiles/{p['id']}/workflow/options", headers=who).json()
+    assert [a["action"] for a in opts(users["admin"])["actions"] if a["action"] in ("approve", "reject")] == []
+    assert {a["action"] for a in opts(oa)["actions"]} >= {"approve", "reject"}
+    assert opts(oa)["final_approval_role"] == "oa"
+    inbox = lambda who: [t["id"] for t in client.get("/api/tasks", headers=who).json()["awaiting_my_action"]]
+    assert p["id"] in inbox(oa) and p["id"] not in inbox(users["admin"]) and p["id"] not in inbox(hr)
+    assert any(n["notif_type"] == "approval_pending" for n in client.get("/api/notifications", headers=oa).json())
+
+    # an organisation without an OA specialist can hand the final approval to HR (non-strict = HR and above)
+    bad = {**cfg, "final_approval_role": "employee"}
+    assert client.put("/api/admin/workflow", json=bad, headers=admin).status_code == 422
+    assert client.put("/api/admin/workflow", json={**cfg, "final_approval_role": "hr", "final_approval_strict": False}, headers=admin).status_code == 200
+    assert client.post(f"/api/profiles/{p['id']}/workflow", json={"action": "approve", "password": PASSWORD}, headers=users["admin"]).json()["status"] == "Published"
+    client.put("/api/admin/workflow", json=cfg, headers=admin)  # restore

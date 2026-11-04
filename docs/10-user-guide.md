@@ -14,7 +14,8 @@ create the administrator (username, full name, password of at least 8 characters
    Set the approval stages under Administration → Workflow.
 
 Roles: **employee** reads and self-services; **manager** reviews/approves early stages;
-**HR** authors, imports, manages org data and taxonomy; **admin** configures everything.
+**HR** authors, imports, manages org data and taxonomy; **OA specialist** gives the **final approval** (only this
+role publishes); **admin** configures everything (users, workflow, backup) but does not publish.
 The UI hides what your role cannot do and the server enforces it.
 
 ## Finding profiles
@@ -35,10 +36,16 @@ Editing a published or in-review profile returns it to Draft so changes are re-a
 Draft → enabled stages → Published. By default all six stages are on (Under Review, HR Review, Business Review, Organization Design Review, Compensation Review, Executive Approval); admins can switch stages off and set the minimum role per stage.
 - Submit is blocked until the **quality gate** passes (required sections complete).
 - Approvers *approve* or *return for changes* with a comment; **Approvals** lists your queue.
-- The final approval is a **digital signature**: re-enter your password; the signature stores
+- The final approval belongs to the **OA specialist**. It is a **digital signature**: re-enter your password; the signature stores
   the user, time and a SHA-256 hash of the exact content approved.
 - Publishing sets the next review date (review cycle is configurable). Overdue profiles show
   on the dashboard and trigger notifications (in-app, optional e-mail and webhooks).
+
+## Several people, one profile
+You can open and edit the same profile at the same time. A yellow note tells you who else is editing. When you save:
+changes you made in different places than your colleague are combined automatically; if you both changed the same
+field, a dialog shows both versions and you choose which to keep. Nothing is lost and nobody has to wait. Changes
+only become official when the OA specialist gives the final approval.
 
 ## History, comparison, translations
 - **History** tab: all versions, a field-level diff between any two, one-click restore.
@@ -65,7 +72,7 @@ Import Excel/CSV/Word, download a blank template; export one profile as **Word**
 export the whole library or a filtered set as Excel/CSV/JSON.
 
 ## Administration
-Users & roles · API keys (read-only by default) · Taxonomy (grades, families, competencies
+Users & roles (accounts that sign in with Active Directory are marked "AD") · API keys (read-only by default) · Taxonomy (grades, families, competencies
 with merge, skills) · Custom fields · Workflow & evaluation scale · Integrations (webhooks,
 Teams-compatible) · **Data** (back up, restore, **Remove all data**) · Audit log of every
 change · Organization name shown on sign-in and sidebar.

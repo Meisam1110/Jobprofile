@@ -25,8 +25,11 @@ DEFAULT_WORKFLOW = {
         {"name": "Business Review", "enabled": True, "role": "manager"},
         {"name": "Organization Design Review", "enabled": True, "role": "hr"},
         {"name": "Compensation Review", "enabled": True, "role": "hr"},
-        {"name": "Executive Approval", "enabled": True, "role": "admin"},
+        {"name": "Executive Approval", "enabled": True, "role": "oa"},
     ],
+    # who gives the FINAL approval (the step that publishes). With strict on, only this exact role may.
+    "final_approval_role": "oa",
+    "final_approval_strict": True,
     "require_signature_on_publish": True,
     "review_cycle_months": 24,
 }

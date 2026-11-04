@@ -79,6 +79,10 @@ for /f "delims=" %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%
 >> "%INSTALL%\config.bat" echo set "JPMS_AUTH_SECRET=%SECRET%"
 >> "%INSTALL%\config.bat" echo @rem Optional - enables full generative AI (drafting, rewriting, translation):
 >> "%INSTALL%\config.bat" echo @rem set "JPMS_ANTHROPIC_API_KEY=sk-ant-..."
+>> "%INSTALL%\config.bat" echo @rem Many users: use PostgreSQL and several server processes (needs a PostgreSQL server):
+>> "%INSTALL%\config.bat" echo @rem set "JPMS_DATABASE_URL=postgresql+psycopg2://jpms:PASSWORD@dbserver:5432/jpms"
+>> "%INSTALL%\config.bat" echo @rem set "JP_WORKERS=4"
+>> "%INSTALL%\config.bat" echo @rem Optional - Active Directory sign-in: JPMS_LDAP_URL, JPMS_LDAP_DOMAIN, JPMS_LDAP_BASE_DN, JPMS_LDAP_BIND_DN, JPMS_LDAP_BIND_PASSWORD, JPMS_LDAP_GROUP_MAP
 >> "%INSTALL%\config.bat" echo @rem Optional - e-mail notifications: JPMS_SMTP_HOST, JPMS_SMTP_PORT, JPMS_SMTP_USER, JPMS_SMTP_PASSWORD, JPMS_SMTP_FROM
 >> "%INSTALL%\config.bat" echo @rem Optional - Microsoft Entra ID / OIDC sign-in: JPMS_OIDC_ISSUER, JPMS_OIDC_CLIENT_ID (see docs)
 :config_done

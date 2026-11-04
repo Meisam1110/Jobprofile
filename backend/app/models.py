@@ -415,8 +415,9 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(128), unique=True)
     full_name: Mapped[str] = mapped_column(String(255), default="")
     email: Mapped[str] = mapped_column(String(255), default="")
-    role: Mapped[str] = mapped_column(String(32), default="employee")  # employee|manager|hr|admin
+    role: Mapped[str] = mapped_column(String(32), default="employee")  # employee|manager|hr|oa|admin
     password_hash: Mapped[str] = mapped_column(String(255), default="")
+    auth_source: Mapped[str] = mapped_column(String(16), default="local")  # local | ldap | oidc
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
@@ -497,3 +498,25 @@ class AuditLog(Base):
     entity_id: Mapped[str] = mapped_column(String(64), default="")
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class ProfilePresence(Base):
+    """Advisory 'who is editing this profile right now' (heartbeat from the editor)."""
+
+    __tablename__ = "profile_presence"
+    __table_args__ = (UniqueConstraint("profile_id", "username", name="uq_presence"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id", ondelete="CASCADE"), index=True)
+    username: Mapped[str] = mapped_column(String(128))
+    full_name: Mapped[str] = mapped_column(String(255), default="")
+    last_seen: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class LoginFailure(Base):
+    """Failed sign-in attempts, kept in the database so the throttle works across worker processes."""
+
+    __tablename__ = "login_failures"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(255), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)

@@ -24,6 +24,7 @@ export interface ProfileDetail extends ProfileSummary {
   collaboration: Record<string, string>; authority_matrix: AuthorityRow[]; success_profile: Record<string, string>;
   work_conditions: Record<string, string>; signoff: Record<string, string>; custom_fields: Record<string, unknown>;
   evaluation: Record<string, unknown>; document_version: string; source_file: string; created_at: string; created_by: string;
+  merge_info?: { from_version: number; to_version: number; changed_by: string[]; changed_by_names?: string[]; their_fields: string[] } | null;
   next_review_date: string | null; responsibilities: Responsibility[]; kpis: KPI[]; profile_competencies: ProfileCompetency[];
   profile_skills: ProfileSkill[]; qualifications: Qualification[]; learning_items: LearningItem[]; languages: string[];
 }
@@ -51,7 +52,7 @@ export interface Taxonomy {
   grades: Grade[]; divisions: OrgUnitRef[]; departments: OrgUnitRef[]; role_families: NamedRef[]; job_families: JobFamilyRef[];
   statuses: string[]; competency_types: string[]; competency_levels: string[]; custom_fields: CustomFieldDef[]; workflow_stages: WorkflowStage[];
 }
-export interface UserRecord { id: number; username: string; full_name: string; email: string; role: string; is_active: boolean; employee_id: number | null; created_at: string; last_login: string | null }
+export interface UserRecord { id: number; username: string; full_name: string; email: string; role: string; auth_source?: string; is_active: boolean; employee_id: number | null; created_at: string; last_login: string | null }
 export interface Session { token: string; user: UserRecord }
 export interface WorkflowEvent { id: number; event_type: string; from_state: string; to_state: string; actor: string; actor_role: string; comment: string; signature: string; created_at: string }
 export interface Version { id: number; version_no: number; change_note: string; changed_by: string; created_at: string }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { ApiError, atLeast, errorMessage, get, post, put } from "../api";
+import { ConflictDialog, ConflictInfo } from "../components/profile/ConflictDialog";
 import { Rows, SectionCard, Total } from "../components/profile/editor";
 import { AIResult, CompetencyRow, ProfileDetail, ProfileForm } from "../types";
 import { ErrorBox, Field, Loading, useAction, useAsync, useAuth, useDebounced, useTaxonomy, useToast } from "../ui";
@@ -67,6 +68,8 @@ export default function ProfileEdit() {
   const [original, setOriginal] = useState<ProfileDetail | null>(null);
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
+  const [conflict, setConflict] = useState<ConflictInfo | null>(null);
+  const [others, setOthers] = useState<{ username: string; full_name: string }[]>([]);
   const [dup, setDup] = useState<{ exact: { id: number; job_title: string }[]; similar: { id: number; job_title: string }[] } | null>(null);
   const loaded = useAsync(async () => (isNew ? null : get<ProfileDetail>(`/api/profiles/${id}`)), [id]);
   const catalog = useAsync(() => get<{ items: { name: string; comp_type: string; category: string }[] }>("/api/competencies", { limit: 500 }));
@@ -84,6 +87,16 @@ export default function ProfileEdit() {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
+
+  // "who else is editing" heartbeat (advisory; saving never needs a lock - concurrent edits are merged)
+  useEffect(() => {
+    if (isNew || !id) return;
+    let alive = true;
+    const beat = () => post<{ editing: { username: string; full_name: string }[] }>(`/api/profiles/${id}/presence`).then((r) => alive && setOthers(r.editing)).catch(() => undefined);
+    beat();
+    const timer = window.setInterval(beat, 20000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [id, isNew]);
 
   const set = <K extends keyof ProfileForm>(key: K, value: ProfileForm[K]) => { setForm((f) => ({ ...f, [key]: value })); setDirty(true); };
   const titleQ = useDebounced(form.job_title, 500);
@@ -185,7 +198,15 @@ export default function ProfileEdit() {
     };
     try {
       const saved = await run(async () => {
-        if (!isNew) return put<ProfileDetail>(`/api/profiles/${id}`, body);
+        if (!isNew) {
+          try {
+            return await put<ProfileDetail>(`/api/profiles/${id}`, { ...body, base_version: original?.version });
+          } catch (e) {
+            const detail = e instanceof ApiError && e.status === 409 && typeof e.detail === "object" ? (e.detail as { code?: string }) : null;
+            if (detail?.code === "conflict") { setConflict(detail as unknown as ConflictInfo); return undefined; }
+            throw e;
+          }
+        }
         try { return await post<ProfileDetail>("/api/profiles", body); }
         catch (e) {
           if (e instanceof ApiError && e.status === 409 && typeof e.detail === "object" && e.detail && "duplicates" in (e.detail as object)) {
@@ -194,11 +215,24 @@ export default function ProfileEdit() {
           }
           throw e;
         }
-      }, isNew ? "Profile created" : "Profile saved");
-      if (saved) { setDirty(false); navigate(`/profiles/${saved.id}`); }
+      });
+      if (saved) {
+        setDirty(false);
+        if (saved.merge_info) toast.ok(`Saved. Your changes were combined with ${(saved.merge_info.changed_by_names ?? saved.merge_info.changed_by).join(", ") || "a colleague"}'s.`);
+        else toast.ok(isNew ? "Profile created" : "Profile saved");
+        navigate(`/profiles/${saved.id}`);
+      }
     } catch (e) { setError(errorMessage(e)); }
   }
 
+  const applyResolution = (merged: Record<string, unknown>) => {
+    if (!conflict || !original) return;
+    setForm((f) => ({ ...f, ...(merged as Partial<ProfileForm>), change_note: f.change_note }));
+    setOriginal({ ...original, version: conflict.current_version });
+    setConflict(null);
+    setDirty(true);
+    toast.ok("Choices applied. Review the form, then save again.");
+  };
   const inReview = original && !["Draft", "Archived"].includes(original.status);
   const cfDefs = tax?.custom_fields ?? [];
 
@@ -208,6 +242,7 @@ export default function ProfileEdit() {
         <ul className="space-y-0.5 text-sm">{SECTIONS.map(([key, label]) => <li key={key}><a className="block rounded-lg px-3 py-1.5 text-ink-secondary hover:bg-white" href={`#${key}`} onClick={(e) => { e.preventDefault(); document.getElementById(key)?.scrollIntoView({ behavior: "smooth" }); }}>{label}</a></li>)}</ul>
       </nav>
       <div className="min-w-0 flex-1">
+        {others.length > 0 && <div role="status" className="mb-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">✋ <b>{others.map((o) => o.full_name).join(", ")}</b> {others.length === 1 ? "is" : "are"} also editing this profile right now. You can both keep working — when you save, changes in different places are combined automatically, and if you both change the same field you will be asked which version to keep.</div>}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-xl font-bold">{isNew ? "New job profile" : `Edit: ${original?.job_title ?? ""}`}</h1>
           <div className="flex gap-2">
@@ -387,6 +422,7 @@ export default function ProfileEdit() {
           <div className="mt-2 flex justify-end gap-2"><button className="btn-ghost" onClick={() => navigate(-1)}>Cancel</button><button className="btn-primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save profile"}</button></div>
         </SectionCard>
       </div>
+      {conflict && <ConflictDialog info={conflict} onResolve={applyResolution} onClose={() => setConflict(null)} />}
     </div>
   );
 }

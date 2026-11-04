@@ -12,7 +12,8 @@ python-pptx>=1.0
 pypdf>=4.0
 uharfbuzz>=0.40
 PyJWT[crypto]>=2.8
+ldap3>=2.9
 # Optional production drivers
-# psycopg2-binary>=2.9        # PostgreSQL
+psycopg2-binary>=2.9          # PostgreSQL (used when JPMS_DATABASE_URL points to a postgresql:// server)
 # elasticsearch>=8            # OpenSearch/Elasticsearch adapter
 # redis>=5                    # Caching

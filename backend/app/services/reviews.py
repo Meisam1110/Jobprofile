@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import timedelta
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -24,6 +25,10 @@ def _already_notified(db: Session, notif_type: str, profile_id: int) -> bool:
 def run_review_scan(db: Session) -> dict:
     """Published profiles past their review date -> 'review_due'; long past -> 'profile_expired'.
     Notifications are not repeated while an earlier one is still unread."""
+    if db.get_bind().dialect.name == "postgresql":
+        # several worker processes run this on a timer: only one may do the scan at a time
+        if not db.execute(text("SELECT pg_try_advisory_xact_lock(7305001)")).scalar():
+            return {"review_due": 0, "expired": 0, "checked": 0, "skipped": "another worker is scanning"}
     now = models.utcnow()
     cfg = get_setting(db, "workflow")
     cycle = timedelta(days=30 * int(cfg.get("review_cycle_months", 24)))

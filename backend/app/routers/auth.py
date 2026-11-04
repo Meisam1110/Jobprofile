@@ -1,10 +1,13 @@
 """First-run setup, sign-in, account self-service, user management and API keys."""
 from __future__ import annotations
 
+import json
+import logging
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
@@ -25,6 +28,7 @@ from ..security import (
     verify_password,
 )
 from ..services import ai as ai_service
+from ..services import ldapauth
 from ..services.settingsvc import get_setting
 from ..services.versioning import audit
 
@@ -39,6 +43,7 @@ def status(db: Session = Depends(get_db)):
         "app_name": settings.app_name,
         "org_name": get_setting(db, "branding").get("org_name", ""),
         "sso_enabled": bool(settings.oidc_issuer),
+        "ldap_enabled": ldapauth.enabled(),
         "ai_configured": ai_service.anthropic_available(),
     }
 
@@ -59,19 +64,62 @@ def first_run_setup(payload: schemas.SetupRequest, db: Session = Depends(get_db)
     return {"token": make_token(user.username), "user": user}
 
 
+def _provision_directory_user(db: Session, found: "ldapauth.DirectoryUser") -> models.User | None:
+    """Create or refresh the local record of a user who just authenticated against the directory."""
+    existing = db.query(models.User).filter(func.lower(models.User.username) == found.username.lower()).first()
+    if existing is not None and existing.auth_source != "ldap":
+        logging.getLogger("jpms.ldap").warning("Directory user %s matches a local account; refusing (local accounts use local passwords)", found.username)
+        return None
+    employee = None
+    if found.employee_no:
+        employee = db.query(models.Employee).filter_by(employee_no=found.employee_no).first()
+    if employee is None and found.email:
+        employee = db.query(models.Employee).filter(func.lower(models.Employee.email) == found.email.lower()).first()
+    group_driven = bool(json.loads(settings.ldap_group_map or "{}"))
+    if existing is None:
+        existing = models.User(username=found.username, full_name=found.full_name, email=found.email, role=found.role,
+                               password_hash="", auth_source="ldap", is_active=True, employee_id=employee.id if employee else None)
+        db.add(existing)
+        audit(db, found.username, "ldap_user_created", "user", found.username, {"role": found.role})
+    else:
+        existing.full_name = found.full_name or existing.full_name
+        existing.email = found.email or existing.email
+        if group_driven and existing.role != found.role:  # the directory is the source of truth for roles
+            audit(db, found.username, "ldap_role_changed", "user", existing.id, {"from": existing.role, "to": found.role})
+            existing.role = found.role
+        if employee is not None and existing.employee_id is None:
+            existing.employee_id = employee.id
+    return existing
+
+
 @router.post("/auth/login", response_model=schemas.LoginResponse)
 def login(payload: schemas.LoginRequest, request: Request, db: Session = Depends(get_db)):
     key = f"{payload.username.lower()}|{request.client.host if request.client else ''}"
-    check_login_allowed(key)
+    check_login_allowed(db, key)
     user = db.query(models.User).filter(models.User.username == payload.username).first()
-    if not user or not user.is_active or not user.password_hash or not verify_password(payload.password, user.password_hash):
-        record_login_failure(key)
+    authenticated = None
+    if user is not None and user.password_hash:  # local account (e.g. the break-glass administrator)
+        if user.is_active and verify_password(payload.password, user.password_hash):
+            authenticated = user
+    elif ldapauth.enabled() and (user is None or user.auth_source == "ldap"):
+        try:
+            found = ldapauth.authenticate(payload.username, payload.password)
+        except ldapauth.LdapUnavailable as exc:
+            logging.getLogger("jpms.ldap").error("Directory sign-in failed: %s", exc)
+            raise HTTPException(503, "The directory (Active Directory) is not reachable right now. Ask an administrator, or use a local account.")
+        if found is not None:
+            row = _provision_directory_user(db, found)
+            if row is not None and row.is_active:
+                authenticated = row
+    if authenticated is None:
+        record_login_failure(db, key)
         audit(db, payload.username, "login_failed", "user", payload.username)
         db.commit()
         raise HTTPException(401, "Invalid username or password")
-    clear_login_failures(key)
+    user = authenticated
+    clear_login_failures(db, key)
     user.last_login = models.utcnow()
-    audit(db, user.username, "login", "user", user.id)
+    audit(db, user.username, "login", "user", user.id, {"via": user.auth_source})
     db.commit()
     return {"token": make_token(user.username), "user": user}
 

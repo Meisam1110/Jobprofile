@@ -12,13 +12,16 @@ authoritative, current list — 100 operations).
   endpoint is closed. There are **no default accounts**.
 - **API key** — `X-API-Key: jpms_…` (create under Administration → API keys; stored hashed, shown
   once). A key carries a role; the default `employee` makes it **read-only**.
+- **Active Directory (LDAP)** — with `JPMS_LDAP_URL` set, `POST /auth/login` accepts domain credentials
+  (`user`, `user@domain`, `DOMAIN\\user`); `GET /auth/status` reports `ldap_enabled`; `POST /admin/ldap/test`
+  (admin) checks the connection and shows the role a user would receive. Unreachable directory = HTTP 503.
 - **OIDC / Entra ID** — with `JPMS_OIDC_ISSUER` + `JPMS_OIDC_AUDIENCE` set, bearer JWTs issued
   by the IdP are validated (signature via JWKS, issuer, audience, expiry). The role comes from
   the configured claim/`OIDC_ROLE_MAP`; an unmapped user is an employee.
 
-Roles: `employee < manager < hr < admin`. Unless stated, **reads need any signed-in user,
-profile/org/import/taxonomy writes need HR, configuration, users, API keys, webhooks, backup,
-restore and reset need admin.** Workflow actions have their own per-stage role gates.
+Roles: `employee < manager < hr < oa < admin` (`oa` = OA specialist, the final approver). Unless stated, **reads need any signed-in user,
+profile/org/import/taxonomy writes need HR, the final approval needs the OA specialist, configuration, users, API
+keys, webhooks, backup, restore and reset need admin.** Workflow actions have their own per-stage role gates.
 
 ## Endpoints (grouped)
 
@@ -26,7 +29,8 @@ restore and reset need admin.** Workflow actions have their own per-stage role g
 |---|---|
 | **auth / users** | `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `GET /auth/me`, `POST /auth/change-password`; `GET,POST /users`, `PATCH /users/{id}` (role, active, reset password) ; `GET,POST /api-keys`, `DELETE /api-keys/{id}` |
 | **profiles** | `GET,POST /profiles` (filters: q, status, grade, division, family, tag, template, overdue…), `GET,PUT,DELETE /profiles/{id}`, `POST /profiles/{id}/duplicate`, `GET /profiles/check-title`, `GET /profiles/{id}/validate` (quality gate), `POST /profiles/bulk` (submit / archive / tag / delete) |
-| **workflow** | `GET /profiles/{id}/workflow` (history), `GET /profiles/{id}/workflow/options` (actions this user may take), `POST /profiles/{id}/workflow` (`submit`, `approve`, `reject` (return for changes), `withdraw`, `archive`, `restore`, `force_publish` (admin); `comment`; `password` is required for the signing approval) |
+| **workflow** | `GET /profiles/{id}/workflow` (history), `GET /profiles/{id}/workflow/options` (actions this user may take), `POST /profiles/{id}/workflow` (`submit`, `approve`, `reject` (return for changes), `withdraw`, `archive`, `restore`, `force_publish` (final approver only); `comment`; `password` is required for the signing approval) |
+| **concurrency** | `PUT /profiles/{id}` accepts `base_version` (the version the editor loaded): non-overlapping changes are merged and the response carries `merge_info`; overlapping changes return **409** `{code:"conflict", conflicts:[{path, base, theirs, mine}], merged, current_version, changed_by}`; an unknown base returns 409 `code:"stale"`. `POST /profiles/{id}/workflow` accepts `expected_status` (409 `stale_status`). `POST,GET /profiles/{id}/presence` shows who else is editing. |
 | **versions** | `GET /profiles/{id}/versions`, `GET …/versions/{n}`, `GET …/versions/{a}/diff/{b}`, `POST …/versions/{n}/restore` |
 | **career / succession** | `GET,POST /profiles/{id}/career-path`, `DELETE /profiles/career-path/{edge}`, `GET,POST /profiles/{id}/succession`, `DELETE /succession/{entry}`, `GET /profiles/{id}/matches` (talent matches) |
 | **translations / evaluation** | `GET /profiles/{id}/translations`, `PUT,DELETE …/translations/{lang}`, `POST …/translations/{lang}/auto`; `GET,PUT /profiles/{id}/evaluation`, `GET,PUT /admin/evaluation` (scale) |

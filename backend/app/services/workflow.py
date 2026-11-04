@@ -4,6 +4,11 @@ Stages come from the 'workflow' setting (admin-editable: enable/disable a
 stage, choose the minimum role that may act at it). Fixed states around them:
 
   Draft -> [enabled stages in order] -> Published -> Archived
+
+The step that moves a profile to Published is the *final approval*. It is reserved
+for one role (setting ``final_approval_role``, default ``oa`` = OA specialist) and,
+with ``final_approval_strict`` (default on), only users with exactly that role may
+give it - an administrator or HR user cannot publish on their behalf.
 """
 from __future__ import annotations
 
@@ -45,8 +50,36 @@ def first_stage(cfg: dict) -> str:
     return stages[0] if stages else "Published"
 
 
-def plan(cfg: dict, status: str, action: str) -> tuple[str, str, bool]:
-    """Resolve an action to (target_state, minimum_role, needs_signature).
+FINAL_ROLES = ("hr", "oa", "admin")
+
+
+def final_role(cfg: dict) -> str:
+    role = cfg.get("final_approval_role", "oa")
+    return role if role in FINAL_ROLES else "oa"
+
+
+def may_act(cfg: dict, user_role: str, role: str, final: bool) -> bool:
+    """Can a user with ``user_role`` perform an action that needs ``role``?
+    Final approvals are exact-role when ``final_approval_strict`` is on."""
+    if final and cfg.get("final_approval_strict", True):
+        return user_role == role
+    return ROLE_RANK.get(user_role, -1) >= ROLE_RANK[role]
+
+
+def is_final_stage(cfg: dict, stage: str) -> bool:
+    """True when approving at ``stage`` publishes the profile."""
+    return stage in all_stages(cfg) and next_after(cfg, stage) == "Published"
+
+
+def stage_actor_role(cfg: dict, stage: str) -> tuple[str, bool]:
+    """(role needed to act at ``stage``, whether that is the final approval)."""
+    if is_final_stage(cfg, stage):
+        return final_role(cfg), True
+    return stage_role(cfg, stage), False
+
+
+def plan(cfg: dict, status: str, action: str) -> tuple[str, str, bool, bool]:
+    """Resolve an action to (target_state, role, needs_signature, is_final_approval).
 
     Raises 400 when the action is not allowed from the current state."""
     sign_publish = cfg.get("require_signature_on_publish", True)
@@ -59,32 +92,37 @@ def plan(cfg: dict, status: str, action: str) -> tuple[str, str, bool]:
         if status != "Draft":
             bad()
         target = first_stage(cfg)
-        return target, "manager", target == "Published" and sign_publish
+        if target == "Published":  # no review stages enabled: submitting is the final approval
+            return target, final_role(cfg), sign_publish, True
+        return target, "manager", False, False
     if action == "approve":
         if status not in stages:
             bad()
         target = next_after(cfg, status)
-        return target, stage_role(cfg, status), target == "Published" and sign_publish
+        if target == "Published":
+            return target, final_role(cfg), sign_publish, True
+        return target, stage_role(cfg, status), False, False
     if action == "reject":
         if status not in stages:
             bad()
-        return "Draft", stage_role(cfg, status), False
+        role, final = stage_actor_role(cfg, status)
+        return "Draft", role, False, final
     if action == "withdraw":
         if status not in stages:
             bad()
-        return "Draft", "manager", False
+        return "Draft", "manager", False, False
     if action == "archive":
         if status not in ("Draft", "Published"):
             bad()
-        return "Archived", "hr", False
+        return "Archived", "hr", False, False
     if action == "restore":
         if status != "Archived":
             bad()
-        return "Draft", "hr", False
+        return "Draft", "hr", False, False
     if action == "force_publish":
         if status in ("Published", "Archived"):
             bad()
-        return "Published", "admin", True
+        return "Published", final_role(cfg), True, True
     raise HTTPException(400, f"Unknown action '{action}'")
 
 

@@ -222,6 +222,7 @@ class ProfileSummary(ORMModel):
 
 
 class ProfileDetail(ProfileSummary):
+    merge_info: dict[str, Any] | None = None  # set when a save was merged with a colleague's concurrent changes
     position_code: str = ""
     sub_family: str = ""
     band: str = ""
@@ -276,6 +277,7 @@ class WorkflowAction(BaseModel):
     action: str  # submit|approve|reject|archive|restore|comment|force_publish
     comment: str = ""
     password: str = ""  # re-entered to digitally sign (required when publishing)
+    expected_status: str = ""  # status the client saw; a different current status means someone else acted first (409)
 
 
 class WorkflowEventOut(ORMModel):
@@ -381,6 +383,7 @@ class UserOut(ORMModel):
     full_name: str = ""
     email: str = ""
     role: str
+    auth_source: str = "local"
     is_active: bool
     employee_id: int | None = None
     created_at: datetime

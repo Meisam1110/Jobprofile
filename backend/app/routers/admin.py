@@ -2,6 +2,7 @@
 configuration, webhooks, audit log, backup/restore, review scan, data reset."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -18,6 +19,7 @@ from ..config import settings
 from ..database import engine, get_db, migrate
 from ..security import ROLES, CurrentUser, get_current_user, require_role, reset_secret_cache, write_allowed
 from ..services import ai as ai_service
+from ..services import ldapauth
 from ..services import notifications as notif
 from ..services import reviews
 from ..services import workflow as wf
@@ -348,8 +350,13 @@ def put_workflow(payload: dict = Body(...), db: Session = Depends(get_db), user:
     if not 1 <= months <= 120:
         raise HTTPException(422, "Review cycle must be between 1 and 120 months")
     busy = db.query(models.JobProfile.status).filter(models.JobProfile.status.in_([s["name"] for s in stages if not s["enabled"]])).first()
+    final_role = payload.get("final_approval_role", current.get("final_approval_role", "oa"))
+    if final_role not in wf.FINAL_ROLES:
+        raise HTTPException(422, f"Final approval role must be one of {', '.join(wf.FINAL_ROLES)}")
     cfg = {"stages": stages, "review_cycle_months": months,
-           "require_signature_on_publish": bool(payload.get("require_signature_on_publish", True))}
+           "require_signature_on_publish": bool(payload.get("require_signature_on_publish", True)),
+           "final_approval_role": final_role,
+           "final_approval_strict": bool(payload.get("final_approval_strict", current.get("final_approval_strict", True)))}
     set_setting(db, "workflow", cfg)
     audit(db, user.username, "update_workflow", "settings", "workflow")
     db.commit()
@@ -458,6 +465,12 @@ def review_scan(db: Session = Depends(get_db), user: CurrentUser = Depends(requi
     return result
 
 
+@router.post("/admin/ldap/test")
+def ldap_test(payload: dict = Body(default={}), user: CurrentUser = Depends(require_role("admin"))):
+    """Check the Active Directory connection; optionally show the role a given user would receive."""
+    return ldapauth.diagnose(str(payload.get("username", "")).strip())
+
+
 @router.get("/admin/system")
 def system_info(db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
     count = lambda m: db.query(func.count(m.id)).scalar()
@@ -465,6 +478,8 @@ def system_info(db: Session = Depends(get_db), user: CurrentUser = Depends(requi
         "version": APP_VERSION, "database": settings.database_url.split(":", 1)[0].split("+")[0],
         "ai_configured": ai_service.anthropic_available(), "ai_model": settings.anthropic_model if ai_service.anthropic_available() else None,
         "smtp_configured": bool(settings.smtp_host), "sso_enabled": bool(settings.oidc_issuer),
+        "ldap_enabled": ldapauth.enabled(), "ldap_server": settings.ldap_url.split("://", 1)[-1] if settings.ldap_url else "",
+        "ldap_default_role": settings.ldap_default_role, "ldap_group_mappings": len(json.loads(settings.ldap_group_map or "{}")),
         "scan_interval_hours": settings.scan_interval_hours, "last_scan": reviews.last_run,
         "counts": {"profiles": count(models.JobProfile), "employees": count(models.Employee), "positions": count(models.Position),
                    "users": count(models.User), "competencies": count(models.Competency), "audit_entries": count(models.AuditLog)},
@@ -558,7 +573,7 @@ def reset_data(payload: dict = Body(...), db: Session = Depends(get_db), user: C
     if payload.get("confirm") != RESET_PHRASE:
         raise HTTPException(422, f"Type {RESET_PHRASE} to confirm")
     M = models
-    for model in (M.SuccessionEntry, M.Position, M.ChangeRequest, M.WorkflowEvent, M.ProfileVersion, M.Attachment, M.ProfileTranslation,
+    for model in (M.ProfilePresence, M.SuccessionEntry, M.Position, M.ChangeRequest, M.WorkflowEvent, M.ProfileVersion, M.Attachment, M.ProfileTranslation,
                   M.LearningItem, M.Qualification, M.ProfileSkill, M.ProfileCompetency, M.ProfileKPI, M.Responsibility, M.CareerPath):
         db.query(model).delete()
     db.query(M.User).update({"employee_id": None})
