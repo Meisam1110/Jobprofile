@@ -1,6 +1,7 @@
 @echo off
-REM One-click local launcher for Windows: sets up Python + Node deps on first run,
-REM builds the UI and starts the app. The app starts EMPTY: create the admin account in the browser.
+REM One-click local launcher for Windows. Creates a Python environment on first run,
+REM then starts the app. The app starts EMPTY: create the admin account in the browser.
+REM Node.js is only needed if frontend\dist (the built UI) is missing.
 setlocal
 cd /d "%~dp0"
 
@@ -15,13 +16,14 @@ call .venv\Scripts\activate.bat
 echo Installing backend dependencies...
 pip install -q -r backend\requirements.txt || goto :error
 
-if not exist frontend\dist (
-  echo Building the frontend...
-  pushd frontend
-  call npm install || (popd & goto :error)
-  call npm run build || (popd & goto :error)
-  popd
-)
+if exist frontend\dist\index.html goto :ui_ready
+where npm >nul 2>nul || goto :no_node
+echo Building the frontend...
+pushd frontend
+call npm install || (popd & goto :error)
+call npm run build || (popd & goto :error)
+popd
+:ui_ready
 
 echo.
 echo Starting at http://localhost:8000   (first run: create the administrator)   -- Ctrl+C to stop
@@ -30,8 +32,16 @@ cd backend
 uvicorn app.main:app --port 8000
 goto :eof
 
+:no_node
+echo.
+echo The user interface (frontend\dist) is not built and Node.js was not found.
+echo Install Node.js 20+ from https://nodejs.org and run this file again,
+echo or use the Windows installer (JobProfile-Windows-Setup), which needs nothing.
+pause
+exit /b 1
+
 :error
 echo.
-echo Setup failed - see the message above. Requires Python 3.11+ and Node 20+ on PATH.
+echo Setup failed - see the message above. Requires Python 3.11+ on PATH.
 pause
 exit /b 1
