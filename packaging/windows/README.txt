@@ -4,6 +4,13 @@ MTN Irancell - Job Profile Management System  (Windows installer)
 Nothing else needs to be installed: Python and every library are included.
 No internet connection is required.
 
+OLD VERSION ON THIS PC? (you still see old profiles after installing)
+  An older version may still be running in the background and keeps showing its
+  old data. Double-click Clean-Old-Install.bat first: it stops the old server and
+  deletes the old install and databases. Then run Install.bat.
+  Check: http://localhost:8000/api/auth/status must answer {"initialized":false,...}
+  on a fresh install; the new first page asks you to create the administrator.
+
 INSTALL
   1. Unzip this folder anywhere (right-click the zip > Extract All).
   2. Double-click  Install.bat

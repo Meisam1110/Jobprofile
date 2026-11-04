@@ -25,6 +25,15 @@ call npm run build || (popd & goto :error)
 popd
 :ui_ready
 
+netstat -ano | findstr ":8000 " | findstr LISTENING >nul 2>&1
+if not errorlevel 1 (
+  echo.
+  echo Port 8000 is already in use - probably an OLD Job Profile server that would
+  echo show old data. Run Clean-Old-Install.bat first, then run this file again.
+  pause
+  exit /b 1
+)
+
 echo.
 echo Starting at http://localhost:8000   (first run: create the administrator)   -- Ctrl+C to stop
 start "" http://localhost:8000

@@ -156,7 +156,7 @@ def main() -> None:
     log("Adding launcher scripts")
     src = PKG / "windows"
     for item in sorted(src.iterdir()):
-        if item.name in ("Install.bat", "README.txt"):
+        if item.name in ("Install.bat", "README.txt", "Clean-Old-Install.bat"):
             copy_text_crlf(item, stage / item.name)
         else:
             copy_text_crlf(item, payload / item.name)

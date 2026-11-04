@@ -48,6 +48,15 @@ echo.
 
 if exist "%INSTALL%\stop-server.bat" call "%INSTALL%\stop-server.bat"
 
+netstat -ano | findstr ":8000 " | findstr LISTENING >nul 2>&1
+if not errorlevel 1 (
+  echo  WARNING: another program is already using port 8000 - probably an OLD
+  echo  Job Profile server. The browser would show the old data. Run
+  echo  Clean-Old-Install.bat first, then run this installer again.
+  pause
+  exit /b 1
+)
+
 echo  [1/5] Copying files...
 robocopy "%~dp0payload" "%INSTALL%" /E /R:2 /W:2 /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto copy_failed
