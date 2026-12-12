@@ -384,6 +384,15 @@ def update_profile(
     return out
 
 
+@router.get("/{profile_id}/quality-check", dependencies=[Depends(guard_working)])
+def quality_check(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    """Rule-based review for a human: overlapping or vague responsibilities, incomplete sections, responsibilities without a
+    competency, and translation / bilingual inconsistencies."""
+    from ..services import aisuggest
+
+    return aisuggest.quality_check(db, load_profile(db, profile_id))
+
+
 @router.post("/{profile_id}/duplicate", dependencies=[Depends(guard_working)], response_model=schemas.ProfileDetail, status_code=201)
 def duplicate_profile(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
     """Create a new Draft from an existing profile or template."""

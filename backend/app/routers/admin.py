@@ -626,3 +626,20 @@ def delete_glossary(term_id: int, db: Session = Depends(get_db), user: CurrentUs
         db.delete(g)
         audit(db, user.username, "glossary_delete", "glossary", term_id)
         db.commit()
+
+
+@router.get("/admin/ai-usage")
+def ai_usage(username: str = "", operation: str = "", page: int = Query(1, ge=1), page_size: int = Query(50, le=200), db: Session = Depends(get_db),
+             user: CurrentUser = Depends(get_current_user)):
+    """Who used which AI operation, with which model and when. Contains no prompts or personal text."""
+    if not (user.at_least("admin") or user.role == "auditor"):
+        raise HTTPException(403, "Requires an administrator or auditor")
+    query = db.query(models.AIUsage)
+    if username:
+        query = query.filter(models.AIUsage.username == username)
+    if operation:
+        query = query.filter(models.AIUsage.operation.like(f"{operation}%"))
+    total = query.count()
+    rows = query.order_by(models.AIUsage.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    return {"total": total, "items": [{"id": r.id, "username": r.username, "operation": r.operation, "provider": r.provider, "model": r.model, "profile_id": r.profile_id,
+                                       "input_chars": r.input_chars, "output_chars": r.output_chars, "created_at": r.created_at} for r in rows]}
