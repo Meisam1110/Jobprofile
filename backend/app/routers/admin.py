@@ -350,12 +350,15 @@ def put_workflow(payload: dict = Body(...), db: Session = Depends(get_db), user:
     if not 1 <= months <= 120:
         raise HTTPException(422, "Review cycle must be between 1 and 120 months")
     busy = db.query(models.JobProfile.status).filter(models.JobProfile.status.in_([s["name"] for s in stages if not s["enabled"]])).first()
+    translation_policy = payload.get("translation_policy", current.get("translation_policy", "optional"))
+    if translation_policy not in ("optional", "required"):
+        raise HTTPException(422, "translation_policy must be 'optional' or 'required'")
     final_role = payload.get("final_approval_role", current.get("final_approval_role", "oa"))
     if final_role not in wf.FINAL_ROLES:
         raise HTTPException(422, f"Final approval role must be one of {', '.join(wf.FINAL_ROLES)}")
     cfg = {"stages": stages, "review_cycle_months": months,
            "require_signature_on_publish": bool(payload.get("require_signature_on_publish", True)),
-           "final_approval_role": final_role,
+           "translation_policy": translation_policy, "final_approval_role": final_role,
            "final_approval_strict": bool(payload.get("final_approval_strict", current.get("final_approval_strict", True)))}
     set_setting(db, "workflow", cfg)
     audit(db, user.username, "update_workflow", "settings", "workflow")
@@ -589,3 +592,37 @@ def reset_data(payload: dict = Body(...), db: Session = Depends(get_db), user: C
     db.commit()
     INDEX.dirty = True
     return {"reset": True}
+
+
+# ----------------------------------------------------------------- glossary
+@router.get("/glossary")
+def list_glossary(q: str = "", db: Session = Depends(get_db)):
+    query = db.query(models.GlossaryTerm)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(models.GlossaryTerm.fa.ilike(like), models.GlossaryTerm.en.ilike(like)))
+    return [{"id": g.id, "fa": g.fa, "en": g.en, "kind": g.kind, "note": g.note} for g in query.order_by(models.GlossaryTerm.fa).limit(500).all()]
+
+
+@router.post("/glossary", status_code=201)
+def add_glossary(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    fa, en = str(payload.get("fa", "")).strip(), str(payload.get("en", "")).strip()
+    if not fa or not en:
+        raise HTTPException(422, "Both the Persian and the English term are required")
+    if db.query(models.GlossaryTerm).filter_by(fa=fa, en=en).first():
+        raise HTTPException(409, "That pair already exists")
+    kind = payload.get("kind", "term") if payload.get("kind") in ("job_title", "term", "competency") else "term"
+    g = models.GlossaryTerm(fa=fa, en=en, kind=kind, note=str(payload.get("note", ""))[:255])
+    db.add(g)
+    audit(db, user.username, "glossary_add", "glossary", fa)
+    db.commit()
+    return {"id": g.id, "fa": g.fa, "en": g.en, "kind": g.kind, "note": g.note}
+
+
+@router.delete("/glossary/{term_id}", status_code=204)
+def delete_glossary(term_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    g = db.get(models.GlossaryTerm, term_id)
+    if g:
+        db.delete(g)
+        audit(db, user.username, "glossary_delete", "glossary", term_id)
+        db.commit()

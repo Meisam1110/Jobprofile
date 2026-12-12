@@ -41,6 +41,9 @@ class OrgUnit(Base):
     code: Mapped[str] = mapped_column(String(32), index=True, default="")
     unit_type: Mapped[str] = mapped_column(String(32), default="department")  # division|department|team
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("org_units.id"), nullable=True)
+    external_id: Mapped[str] = mapped_column(String(64), default="", index=True)  # id in the source system (IFS)
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     parent = relationship("OrgUnit", remote_side=[id], backref="children")
     __table_args__ = (UniqueConstraint("name", "unit_type", name="uq_orgunit_name_type"),)
 
@@ -79,6 +82,19 @@ class Competency(Base):
     comp_type: Mapped[str] = mapped_column(String(32), default="Technical", index=True)
     category: Mapped[str] = mapped_column(String(64), default="")
     description: Mapped[str] = mapped_column(Text, default="")
+    # library fields: a stable code, Persian/English names and definitions, owner, lifecycle and version
+    code: Mapped[str] = mapped_column(String(64), default="", index=True)
+    name_fa: Mapped[str] = mapped_column(String(255), default="")
+    name_en: Mapped[str] = mapped_column(String(255), default="")
+    definition_fa: Mapped[str] = mapped_column(Text, default="")
+    definition_en: Mapped[str] = mapped_column(Text, default="")
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    owner: Mapped[str] = mapped_column(String(128), default="")
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)  # proposed | in_review | active | retired
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    replaced_by_id: Mapped[int | None] = mapped_column(ForeignKey("competencies.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    levels = relationship("CompetencyLevel", back_populates="competency", cascade="all, delete-orphan", order_by="CompetencyLevel.rank")
     __table_args__ = (UniqueConstraint("name", "comp_type", name="uq_comp_name_type"),)
 
 
@@ -96,6 +112,9 @@ class JobProfile(Base):
 
     # Module 2 — Job Information
     job_title: Mapped[str] = mapped_column(String(255), index=True)
+    job_title_en: Mapped[str] = mapped_column(String(255), default="")
+    owner: Mapped[str] = mapped_column(String(128), default="", index=True)  # content owner (reviews, escalations)
+    search_text: Mapped[str] = mapped_column(Text, default="")  # normalised text (ی/ي, ک/ك, half-spaces, digits) for searching; kept by an ORM event
     job_code: Mapped[str] = mapped_column(String(64), default="", index=True)
     position_code: Mapped[str] = mapped_column(String(64), default="")
     sub_family: Mapped[str] = mapped_column(String(255), default="")
@@ -187,6 +206,7 @@ class Responsibility(Base):
     __tablename__ = "responsibilities"
     id: Mapped[int] = mapped_column(primary_key=True)
     profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
+    title: Mapped[str] = mapped_column(String(255), default="")
     text: Mapped[str] = mapped_column(Text)
     pct_time: Mapped[float | None] = mapped_column(Float, nullable=True)
     frequency: Mapped[str] = mapped_column(String(32), default="")  # daily|weekly|monthly|quarterly|adhoc
@@ -223,6 +243,8 @@ class ProfileCompetency(Base):
     desired_level: Mapped[str] = mapped_column(String(32), default="")
     importance: Mapped[str] = mapped_column(String(32), default="")
     assessment_method: Mapped[str] = mapped_column(String(128), default="")
+    reason: Mapped[str] = mapped_column(Text, default="")  # why this competency / level (e.g. from the AI suggestion)
+    responsibility_refs: Mapped[list] = mapped_column(JSON, default=list)  # sort_order of the responsibilities it relates to
     profile = relationship("JobProfile", back_populates="profile_competencies")
     competency = relationship("Competency")
 
@@ -290,6 +312,8 @@ class ProfileTranslation(Base):
     profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
     language: Mapped[str] = mapped_column(String(16))
     fields: Mapped[dict] = mapped_column(JSON, default=dict)
+    # per field: {source_hash, status: draft|needs_review|approved, manual: bool, by, at}
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
     updated_by: Mapped[str] = mapped_column(String(128), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
     profile = relationship("JobProfile", back_populates="translations")
@@ -366,6 +390,7 @@ class Employee(Base):
     __tablename__ = "employees"
     id: Mapped[int] = mapped_column(primary_key=True)
     employee_no: Mapped[str] = mapped_column(String(32), unique=True)
+    external_id: Mapped[str] = mapped_column(String(64), default="", index=True)
     full_name: Mapped[str] = mapped_column(String(255), index=True)
     email: Mapped[str] = mapped_column(String(255), default="")
     job_title: Mapped[str] = mapped_column(String(255), default="")
@@ -386,6 +411,7 @@ class Position(Base):
     __tablename__ = "positions"
     id: Mapped[int] = mapped_column(primary_key=True)
     position_code: Mapped[str] = mapped_column(String(64), unique=True)
+    external_id: Mapped[str] = mapped_column(String(64), default="", index=True)
     title: Mapped[str] = mapped_column(String(255), default="")
     profile_id: Mapped[int | None] = mapped_column(ForeignKey("job_profiles.id"), nullable=True, index=True)
     org_unit_id: Mapped[int | None] = mapped_column(ForeignKey("org_units.id"), nullable=True)
@@ -466,6 +492,13 @@ class CustomFieldDef(Base):
     options: Mapped[list] = mapped_column(JSON, default=list)
     required: Mapped[bool] = mapped_column(Boolean, default=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    label_en: Mapped[str] = mapped_column(String(128), default="")
+    help_fa: Mapped[str] = mapped_column(String(255), default="")
+    help_en: Mapped[str] = mapped_column(String(255), default="")
+    family_ids: Mapped[list] = mapped_column(JSON, default=list)  # job families it applies to (empty = every job)
+    view_role: Mapped[str] = mapped_column(String(16), default="employee")  # minimum role that sees the value
+    edit_role: Mapped[str] = mapped_column(String(16), default="hr")  # minimum role that edits it
+    required_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # "required" applies from the next review on
 
 
 class Webhook(Base):
@@ -561,3 +594,254 @@ class CaptchaUse(Base):
     __tablename__ = "captcha_uses"
     nonce: Mapped[str] = mapped_column(String(64), primary_key=True)
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+# ------------------------------------------------------------ competency library
+class CompetencyLevel(Base):
+    """What a level of a competency means, with observable behavioural indicators (Persian and English)."""
+
+    __tablename__ = "competency_levels"
+    __table_args__ = (UniqueConstraint("competency_id", "level", name="uq_comp_level"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    competency_id: Mapped[int] = mapped_column(ForeignKey("competencies.id", ondelete="CASCADE"), index=True)
+    level: Mapped[str] = mapped_column(String(32))  # Basic | Intermediate | Advanced | Expert
+    rank: Mapped[int] = mapped_column(Integer, default=1)
+    definition_fa: Mapped[str] = mapped_column(Text, default="")
+    definition_en: Mapped[str] = mapped_column(Text, default="")
+    indicators: Mapped[list] = mapped_column(JSON, default=list)  # [{"fa": "...", "en": "..."}]
+    competency = relationship("Competency", back_populates="levels")
+
+
+class CompetencyTemplate(Base):
+    """A suggested set of competencies for a job family and/or grade, importable into a profile and adjustable there."""
+
+    __tablename__ = "competency_templates"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), unique=True)
+    job_family_id: Mapped[int | None] = mapped_column(ForeignKey("job_families.id"), nullable=True)
+    grade_code: Mapped[str] = mapped_column(String(16), default="")
+    items: Mapped[list] = mapped_column(JSON, default=list)  # [{code, level, importance}]
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+
+
+class GlossaryTerm(Base):
+    """Persian / English glossary for job titles, internal terms and competencies (used to check translations)."""
+
+    __tablename__ = "glossary_terms"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fa: Mapped[str] = mapped_column(String(255), index=True)
+    en: Mapped[str] = mapped_column(String(255), index=True)
+    kind: Mapped[str] = mapped_column(String(24), default="term")  # job_title | term | competency
+    note: Mapped[str] = mapped_column(String(255), default="")
+
+
+class AIUsage(Base):
+    """Who used which AI operation with which model, and when. No prompt or personal text is stored."""
+
+    __tablename__ = "ai_usage"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(128), index=True)
+    operation: Mapped[str] = mapped_column(String(64))
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(64), default="")
+    profile_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    input_chars: Mapped[int] = mapped_column(Integer, default=0)
+    output_chars: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+# --------------------------------------------------------- configurable workflow
+class WorkflowDefinition(Base):
+    """An immutable, versioned approval workflow. Open requests stay bound to the version they were submitted with."""
+
+    __tablename__ = "workflow_definitions"
+    __table_args__ = (UniqueConstraint("name", "version", name="uq_wf_def_version"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    definition: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class WorkflowRequest(Base):
+    __tablename__ = "workflow_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
+    definition_id: Mapped[int] = mapped_column(ForeignKey("workflow_definitions.id"))
+    submitted_by: Mapped[str] = mapped_column(String(128), default="")
+    content_version: Mapped[int] = mapped_column(Integer, default=0)  # profile version the approvers are looking at
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open | approved | returned | rejected | cancelled
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    definition = relationship("WorkflowDefinition")
+    tasks = relationship("WorkflowTask", back_populates="request", cascade="all, delete-orphan")
+
+
+class WorkflowTask(Base):
+    __tablename__ = "workflow_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("workflow_requests.id", ondelete="CASCADE"), index=True)
+    step_key: Mapped[str] = mapped_column(String(64))
+    step_name: Mapped[str] = mapped_column(String(128), default="")
+    group_key: Mapped[str] = mapped_column(String(64), default="")
+    assignee_role: Mapped[str] = mapped_column(String(32), default="")
+    assignee_user: Mapped[str] = mapped_column(String(128), default="", index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)  # pending | approved | rejected | returned | skipped | cancelled
+    decided_by: Mapped[str] = mapped_column(String(128), default="")
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    comment: Mapped[str] = mapped_column(Text, default="")
+    due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    request = relationship("WorkflowRequest", back_populates="tasks")
+
+
+class Delegation(Base):
+    """Temporary substitute: `to_user` may act on tasks addressed to `from_user` between the two dates."""
+
+    __tablename__ = "delegations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    from_user: Mapped[str] = mapped_column(String(128), index=True)
+    to_user: Mapped[str] = mapped_column(String(128), index=True)
+    start_date: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    end_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+
+
+# --------------------------------------------------------------- periodic review
+class ReviewPolicy(Base):
+    """Review interval at organisation, job-family or job level (the most specific one wins)."""
+
+    __tablename__ = "review_policies"
+    __table_args__ = (UniqueConstraint("scope", "scope_id", name="uq_review_policy_scope"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scope: Mapped[str] = mapped_column(String(16))  # org | family | job
+    scope_id: Mapped[int] = mapped_column(Integer, default=0)
+    interval_months: Mapped[int] = mapped_column(Integer, default=24)
+    reapproval_on_keep: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ReviewCampaign(Base):
+    __tablename__ = "review_campaigns"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(255))
+    filters: Mapped[dict] = mapped_column(JSON, default=dict)  # {"unit_ids": [], "family_ids": []}
+    due_date: Mapped[datetime] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open | closed
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ReviewTask(Base):
+    """A review the owner of a job has to do. (profile, period) is unique, so re-running the scan never duplicates it."""
+
+    __tablename__ = "review_tasks"
+    __table_args__ = (UniqueConstraint("profile_id", "period_key", name="uq_review_task_period"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
+    campaign_id: Mapped[int | None] = mapped_column(ForeignKey("review_campaigns.id"), nullable=True, index=True)
+    period_key: Mapped[str] = mapped_column(String(32))  # e.g. 2027-03-01 or campaign:12
+    owner: Mapped[str] = mapped_column(String(128), default="", index=True)
+    due_date: Mapped[datetime] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(String(20), default="open", index=True)  # open | kept_valid | change_proposed | cancelled
+    decision_note: Mapped[str] = mapped_column(Text, default="")
+    decided_by: Mapped[str] = mapped_column(String(128), default="")
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ProfileAck(Base):
+    """An employee confirms they received a published version (separate from any approval)."""
+
+    __tablename__ = "profile_acks"
+    __table_args__ = (UniqueConstraint("profile_id", "version_no", "username", name="uq_profile_ack"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("job_profiles.id"), index=True)
+    version_no: Mapped[int] = mapped_column(Integer)
+    username: Mapped[str] = mapped_column(String(128), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# ---------------------------------------------------------------- bulk import
+class ImportBatch(Base):
+    """History of bulk imports (files, who, when, outcome). Previewed first, applied only on confirmation."""
+
+    __tablename__ = "import_batches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), default="triple")  # fa/en/job-id files
+    files: Mapped[dict] = mapped_column(JSON, default=dict)  # {"fa": {"name","sha256"}, ...}
+    mapping: Mapped[dict] = mapped_column(JSON, default=dict)
+    uploaded_by: Mapped[str] = mapped_column(String(128), default="")
+    status: Mapped[str] = mapped_column(String(16), default="previewed")  # previewed | applied | failed
+    rows_ok: Mapped[int] = mapped_column(Integer, default=0)
+    rows_failed: Mapped[int] = mapped_column(Integer, default=0)
+    report: Mapped[dict] = mapped_column(JSON, default=dict)
+    trace_id: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+# -------------------------------------------------------- custom roles / sync
+class Role(Base):
+    """A custom role: a named set of permissions (the built-in roles keep their fixed meaning)."""
+
+    __tablename__ = "roles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(48), unique=True)
+    name_fa: Mapped[str] = mapped_column(String(128), default="")
+    name_en: Mapped[str] = mapped_column(String(128), default="")
+    permissions: Mapped[list] = mapped_column(JSON, default=list)
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+
+
+class UserRole(Base):
+    """A role given to a user for a scope and (optionally) a period."""
+
+    __tablename__ = "user_roles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role_key: Mapped[str] = mapped_column(String(48))
+    scope_type: Mapped[str] = mapped_column(String(16), default="org")  # self | reports_direct | reports_all | unit | unit_tree | job_family | org
+    scope_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+
+
+class SyncRun(Base):
+    __tablename__ = "sync_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(24), default="ifs")
+    mode: Mapped[str] = mapped_column(String(16), default="full")  # full | incremental
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")  # manual | scheduled
+    adapter: Mapped[str] = mapped_column(String(16), default="mock")  # mock | http
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | ok | failed
+    counts: Mapped[dict] = mapped_column(JSON, default=dict)
+    discrepancies: Mapped[list] = mapped_column(JSON, default=list)
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+# keep the normalised search column in step with the text columns, whatever code path saves the profile
+from sqlalchemy import event as _event  # noqa: E402
+
+_SEARCH_COLS = ("job_title", "job_title_en", "job_code", "mission", "context", "location", "reports_to", "responsibilities_text", "education_text",
+                "experience_text", "trainings_text", "performance_standards")
+
+
+def compute_search_text(p: "JobProfile") -> str:
+    from .services.fa import norm
+
+    return norm(" \n ".join(str(getattr(p, c, "") or "") for c in _SEARCH_COLS))
+
+
+@_event.listens_for(JobProfile, "before_insert")
+@_event.listens_for(JobProfile, "before_update")
+def _refresh_search_text(_mapper, _connection, target):
+    target.search_text = compute_search_text(target)

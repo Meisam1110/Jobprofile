@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 
 SCALAR_FIELDS = [
-    "job_title", "job_code", "position_code", "sub_family", "band", "org_level", "location",
+    "job_title", "job_title_en", "owner", "job_code", "position_code", "sub_family", "band", "org_level", "location",
     "employment_type", "reports_to", "direct_reports", "job_category", "flsa_status", "language",
     "document_version", "is_template", "mission", "context", "business_value", "success_definition",
     "responsibilities_text", "collaboration_text", "authorities_text", "education_text",
@@ -48,7 +48,7 @@ def serialize_profile(p: models.JobProfile) -> dict:
         division=p.division.name if p.division else None,
         department=p.department.name if p.department else None,
         responsibilities=[
-            {"text": r.text, "pct_time": r.pct_time, "frequency": r.frequency, "key_tasks": r.key_tasks,
+            {"title": r.title, "text": r.text, "pct_time": r.pct_time, "frequency": r.frequency, "key_tasks": r.key_tasks,
              "deliverables": r.deliverables, "decision_authority": r.decision_authority, "sort_order": r.sort_order}
             for r in p.responsibilities
         ],
@@ -58,7 +58,7 @@ def serialize_profile(p: models.JobProfile) -> dict:
             for k in p.kpis
         ],
         competencies=[
-            {"name": c.competency.name, "comp_type": c.competency.comp_type, "category": c.competency.category,
+            {"name": c.competency.name, "code": c.competency.code, "reason": c.reason, "responsibilities": c.responsibility_refs or [], "comp_type": c.competency.comp_type, "category": c.competency.category,
              "required_level": c.required_level, "desired_level": c.desired_level,
              "importance": c.importance, "assessment_method": c.assessment_method}
             for c in p.profile_competencies if c.competency
@@ -102,13 +102,15 @@ def apply_scalars(profile: models.JobProfile, data: schemas.ProfileCreate) -> No
     for field in SCALAR_FIELDS:
         if field == "job_code" and not data.job_code:
             continue  # keep / generate separately
+        if field == "owner" and not data.owner:
+            continue  # keep the current owner
         setattr(profile, field, getattr(data, field))
 
 
 def apply_children(db: Session, profile: models.JobProfile, data: schemas.ProfileCreate) -> None:
     """Replace all child lists with the (merged, complete) payload."""
     profile.responsibilities = [
-        models.Responsibility(text=r.text, pct_time=r.pct_time, frequency=r.frequency, key_tasks=r.key_tasks,
+        models.Responsibility(title=r.title, text=r.text, pct_time=r.pct_time, frequency=r.frequency, key_tasks=r.key_tasks,
                               deliverables=r.deliverables, decision_authority=r.decision_authority,
                               sort_order=r.sort_order or i)
         for i, r in enumerate(data.responsibilities) if r.text.strip()
@@ -116,15 +118,27 @@ def apply_children(db: Session, profile: models.JobProfile, data: schemas.Profil
     profile.kpis = [models.ProfileKPI(**k.model_dump()) for k in data.kpis if k.name.strip()]
     competencies = []
     seen = set()
+    already = {pc.competency_id for pc in profile.profile_competencies}  # competencies the profile has today (may stay even if later retired)
     for c in data.competencies:
         name = c.name.strip()
+        comp = None
+        if c.code.strip():  # the library code identifies the competency, whatever name it is shown under
+            comp = db.query(models.Competency).filter_by(code=c.code.strip()).first()
+            if comp is None:
+                raise HTTPException(422, f"Unknown competency code '{c.code}'")
+            name, c.comp_type = comp.name, comp.comp_type
+            if comp.status != "active" and comp.id not in already:
+                raise HTTPException(422, f"Competency {comp.code} is {comp.status}: only active library competencies can be added")
+            defined = [l.level for l in comp.levels]
+            if c.required_level and defined and c.required_level not in defined:
+                raise HTTPException(422, f"'{c.required_level}' is not a defined level of {comp.code} ({', '.join(defined)})")
         if not name or (name.lower(), c.comp_type) in seen:
             continue
         seen.add((name.lower(), c.comp_type))
-        comp = get_or_create(db, models.Competency, defaults={"category": c.category}, name=name[:250], comp_type=c.comp_type)
+        comp = comp or get_or_create(db, models.Competency, defaults={"category": c.category}, name=name[:250], comp_type=c.comp_type)
         competencies.append(models.ProfileCompetency(
             competency_id=comp.id, required_level=c.required_level, desired_level=c.desired_level,
-            importance=c.importance, assessment_method=c.assessment_method))
+            importance=c.importance, assessment_method=c.assessment_method, reason=c.reason, responsibility_refs=c.responsibilities))
     profile.profile_competencies = competencies
     skills, seen_skill = [], set()
     for s in data.skills:

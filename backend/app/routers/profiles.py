@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from .. import models, schemas
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
-from ..services import access
+from ..services import access, fa, translations
 from ..services import ai as ai_service
 from ..services import notifications as notif
 from ..services import workflow as wf
@@ -129,8 +129,9 @@ def summary_from_snapshot(db: Session, profile: models.JobProfile, snap: models.
 
 
 def published_view(db: Session, profile: models.JobProfile, snap: models.ProfileVersion) -> dict:
+    content = {k: v for k, v in snap.snapshot.items() if k != "_translations"}
     return {"id": profile.id, "version_no": snap.version_no, "effective_date": snap.effective_date, "published_by": snap.published_by,
-            "status": "Published", "content": snap.snapshot,
+            "status": "Published", "content": content, "translations": snap.snapshot.get("_translations", {}),
             "pending_versions": [{"version_no": v.version_no, "effective_date": v.effective_date}
                                  for v in access.pending_published_versions(db, profile.id)]}
 
@@ -153,7 +154,7 @@ def _scoped_list(db, user, visible, q, status, grade, division, department, role
     """Listing for people without draft access: filters, search and sorting run on the CURRENT PUBLISHED content,
     never on the working copy (otherwise searching for an unapproved word would reveal it)."""
     rows = db.query(models.JobProfile).options(*LIST_OPTIONS).filter(models.JobProfile.id.in_(visible or {-1}), models.JobProfile.is_active.is_(True)).all()
-    needle = (q or "").strip().lower()
+    needle = fa.norm((q or "").strip())
     out = []
     for prof in rows:
         snap = access.current_published_version(db, prof.id)
@@ -166,7 +167,7 @@ def _scoped_list(db, user, visible, q, status, grade, division, department, role
             continue
         if role_family and d.get("role_family") != role_family or job_family and d.get("job_family") != job_family:
             continue
-        if needle and not any(needle in str(d.get(f, "")).lower() for f in ("job_title", "job_code", "mission", "location", "reports_to")):
+        if needle and not any(needle in fa.norm(str(d.get(f, ""))) for f in ("job_title", "job_title_en", "job_code", "mission", "location", "reports_to")):
             continue
         out.append(summary_from_snapshot(db, prof, snap))
     keys = {"job_title": lambda s: s.job_title.lower(), "job_code": lambda s: s.job_code, "updated_at": lambda s: s.updated_at, "version": lambda s: s.version,
@@ -201,9 +202,7 @@ def list_profiles(
         return _scoped_list(db, user, visible, q, status, grade, division, department, role_family, job_family, sort, desc, page, page_size)
     query = db.query(models.JobProfile).options(*LIST_OPTIONS)
     if q:
-        like = f"%{_escape_like(q)}%"
-        query = query.filter(or_(*[getattr(models.JobProfile, col).ilike(like, escape="\\") for col in
-                                    ("job_title", "job_code", "mission", "location", "reports_to")]))
+        query = query.filter(models.JobProfile.search_text.like(f"%{_escape_like(fa.norm(q))}%", escape="\\"))
     if status:
         query = query.filter(models.JobProfile.status == status)
     if active is not None:
@@ -254,7 +253,7 @@ def create_profile(
     dup = check_title(db, data.job_title)
     if dup["exact"] and not allow_duplicate:
         raise HTTPException(409, {"message": "A profile with this title already exists", "duplicates": dup["exact"]})
-    profile = models.JobProfile(job_title=data.job_title, created_by=user.username, updated_by=user.username, version=0)
+    profile = models.JobProfile(job_title=data.job_title, created_by=user.username, updated_by=user.username, owner=data.owner or user.username, version=0)
     db.add(profile)
     apply_scalars(profile, data)
     profile.custom_fields = validate_custom_fields(db, data.custom_fields)
@@ -392,7 +391,7 @@ def duplicate_profile(profile_id: int, db: Session = Depends(get_db), user: Curr
     source = serialize_profile(load_profile(db, profile_id))
     source.update(job_title=f"{source['job_title']} (Copy)"[:255], job_code="", is_template=False, document_version="1.0", signoff={})
     data = _validate(source)
-    clone = models.JobProfile(job_title=data.job_title, created_by=user.username, updated_by=user.username, version=0, status="Draft")
+    clone = models.JobProfile(job_title=data.job_title, created_by=user.username, updated_by=user.username, owner=user.username, version=0, status="Draft")
     db.add(clone)
     apply_scalars(clone, data)
     clone.custom_fields = validate_custom_fields(db, data.custom_fields)
@@ -565,29 +564,30 @@ def delete_career_edge(edge_id: int, db: Session = Depends(get_db), user: Curren
 # ------------------------------------------------------------- translations
 @router.get("/{profile_id}/translations", dependencies=[Depends(guard_working)])
 def list_translations(profile_id: int, db: Session = Depends(get_db)):
-    load_profile(db, profile_id)
-    return [{"language": t.language, "fields": t.fields, "updated_by": t.updated_by, "updated_at": t.updated_at}
-            for t in db.query(models.ProfileTranslation).filter_by(profile_id=profile_id).order_by(models.ProfileTranslation.language)]
+    profile = load_profile(db, profile_id)
+    rows = db.query(models.ProfileTranslation).filter_by(profile_id=profile_id).order_by(models.ProfileTranslation.language).all()
+    return [{"language": t.language, "fields": t.fields, "meta": t.meta or {}, "updated_by": t.updated_by, "updated_at": t.updated_at,
+             "summary": translations.status_summary(profile, t)} for t in rows]
 
 
 @router.put("/{profile_id}/translations/{lang}", dependencies=[Depends(guard_working)])
 def save_translation(profile_id: int, lang: str, payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    """Save (part of) a translation by hand. Each saved field records the source text it translates, so a later change of the
+    source marks exactly that field 'needs review'. `status`: draft | approved (default approved when saved by a person)."""
     write_allowed(user)
     profile = load_profile(db, profile_id)
     lang = lang.lower()[:16]
     if lang == profile.language:
         raise HTTPException(422, "That is the profile's original language")
-    allowed = set(TEXT_FIELDS) | {"job_title"}
-    fields = {k: str(v) for k, v in (payload.get("fields") or {}).items() if k in allowed}
-    row = db.query(models.ProfileTranslation).filter_by(profile_id=profile_id, language=lang).first()
-    if row is None:
-        row = models.ProfileTranslation(profile_id=profile_id, language=lang)
-        db.add(row)
-    row.fields = fields
-    row.updated_by = user.username
-    audit(db, user.username, "translation", "profile", profile_id, {"lang": lang})
+    status = str(payload.get("status") or "approved")
+    if status not in ("draft", "approved"):
+        raise HTTPException(422, "status must be draft or approved")
+    row = translations.get_row(db, profile, lang)
+    fields = translations.save_fields(profile, row, {k: str(v) for k, v in (payload.get("fields") or {}).items()}, user.username, status, manual=True,
+                                      replace=bool(payload.get("replace", False)))
+    audit(db, user.username, "translation", "profile", profile_id, {"lang": lang, "fields": sorted(fields)})
     db.commit()
-    return {"language": lang, "fields": fields}
+    return {"language": lang, "fields": row.fields, "meta": row.meta, "summary": translations.status_summary(profile, row)}
 
 
 @router.delete("/{profile_id}/translations/{lang}", dependencies=[Depends(guard_working)], status_code=204)
@@ -601,23 +601,38 @@ def delete_translation(profile_id: int, lang: str, db: Session = Depends(get_db)
 
 @router.post("/{profile_id}/translations/{lang}/auto", dependencies=[Depends(guard_working)])
 def auto_translate(profile_id: int, lang: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
-    """AI translation of every non-empty text field (needs the generative provider)."""
+    """Machine translation of the source text. Fields nobody has edited are saved as drafts. A field that a person already
+    translated or approved is NEVER overwritten: its new proposal is returned (with the current text) to accept or ignore."""
     write_allowed(user)
-    if not ai_service.anthropic_available():
-        raise HTTPException(400, "Automatic translation needs the generative AI provider (JPMS_ANTHROPIC_API_KEY). You can enter the translation by hand.")
     profile = load_profile(db, profile_id)
-    source = {f: getattr(profile, f) for f in ["job_title", *TEXT_FIELDS] if getattr(profile, f)}
-    try:
-        raw = ai_service.call_anthropic(
-            "You translate job profile text. Return ONLY a JSON object with the same keys and translated string values.",
-            f"Translate every value to the language with code '{lang}'. Preserve line breaks and numbering.\n{json.dumps(source, ensure_ascii=False)}",
-            max_tokens=4000)
-        translated = ai_service._parse_json(raw)
-        if not isinstance(translated, dict):
-            raise ValueError("unexpected response")
-    except Exception as exc:
-        raise HTTPException(502, f"Translation failed: {type(exc).__name__}")
-    return {"language": lang, "fields": {k: str(v) for k, v in translated.items() if k in source}}
+    lang = lang.lower()[:16]
+    if lang == profile.language:
+        raise HTTPException(422, "That is the profile's original language")
+    source = translations.source_fields(profile)
+    proposed, provider = translations.machine_translate(db, source, profile.language, lang)
+    row = translations.get_row(db, profile, lang)
+    applied, proposals = [], []
+    for field, text in proposed.items():
+        current = (row.fields or {}).get(field, "")
+        meta = (row.meta or {}).get(field, {})
+        if current and (meta.get("manual") or meta.get("status") == "approved") and current.strip() != text.strip():
+            proposals.append({"field": field, "current": current, "proposed": text})
+        elif current.strip() != text.strip():
+            translations.save_fields(profile, row, {field: text}, user.username, "draft", manual=False)
+            applied.append(field)
+    db.add(models.AIUsage(username=user.username, operation="translate", provider=provider, model=translations.model_name(provider), profile_id=profile_id,
+                          input_chars=sum(len(v) for v in source.values()), output_chars=sum(len(v) for v in proposed.values())))
+    audit(db, user.username, "translation_auto", "profile", profile_id, {"lang": lang, "applied": applied, "proposals": [x["field"] for x in proposals]})
+    db.commit()
+    return {"language": lang, "provider": provider, "applied": applied, "proposals": proposals, "summary": translations.status_summary(profile, row)}
+
+
+@router.get("/{profile_id}/translations/{lang}/glossary-check", dependencies=[Depends(guard_working)])
+def glossary_check(profile_id: int, lang: str, db: Session = Depends(get_db)):
+    """Warn when a glossary term appears in the source text but its agreed equivalent is missing from the translation."""
+    profile = load_profile(db, profile_id)
+    row = translations.get_row(db, profile, lang.lower()[:16], create=False)
+    return {"warnings": translations.glossary_warnings(db, profile, row)}
 
 
 # ----------------------------------------------------------- change requests
@@ -769,6 +784,11 @@ def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Sessio
         if not check["ok"]:
             raise HTTPException(422, {"message": "The profile is not ready for approval", "issues": check["blocking"]})
 
+    if target == "Published" and cfg.get("translation_policy", "optional") == "required" and not translations.translation_complete(db, profile, "en"):
+        if not (payload.allow_untranslated and user.role in (wf.final_role(cfg), "admin")):
+            raise HTTPException(422, {"code": "translation_incomplete", "message": "The English translation is not complete and approved. "
+                                      "Finish it, or publish the Persian version first with 'allow_untranslated' (final approver only)."})
+        comment = (comment + " " if comment else "") + "[published without an approved English translation]"
     signature = ""
     wants_signature = needs_sig or bool(payload.password)
     if wants_signature:
@@ -809,6 +829,12 @@ def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Sessio
         snap.is_published = True
         snap.published_by = user.username
         snap.effective_date = payload.effective_date or models.utcnow()
+        approved: dict = {}  # the published version carries the approved (and still current) translations as they are today
+        for trow in db.query(models.ProfileTranslation).filter_by(profile_id=profile.id).all():
+            ok = {k: v for k, v in (trow.fields or {}).items() if translations.field_status(profile, trow, k) == "approved"}
+            if ok:
+                approved[trow.language] = ok
+        snap.snapshot = {**snap.snapshot, "_translations": approved}
 
     title = profile.job_title
     if target in wf.all_stages(cfg):

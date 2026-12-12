@@ -214,7 +214,8 @@ def test_translations(client, users):
     r = client.put(f"/api/profiles/{p['id']}/translations/fa", json={"fields": {"job_title": "نقش ترجمه‌شده", "mission": "ماموریت", "bogus": "ignored"}}, headers=hr)
     assert r.status_code == 200 and "bogus" not in r.json()["fields"]
     assert client.get(f"/api/profiles/{p['id']}", headers=hr).json()["languages"] == ["fa"]
-    assert client.post(f"/api/profiles/{p['id']}/translations/de/auto", headers=hr).status_code == 400  # needs the AI provider
+    auto = client.post(f"/api/profiles/{p['id']}/translations/de/auto", headers=hr).json()   # without an API key: clearly marked mock drafts
+    assert auto["provider"] == "mock" and "job_title" in auto["applied"] or auto["proposals"]
     assert client.delete(f"/api/profiles/{p['id']}/translations/fa", headers=hr).status_code == 204
 
 

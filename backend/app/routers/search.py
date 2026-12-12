@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from .. import models
 from ..database import get_db
 from ..security import CurrentUser, get_current_user
-from ..services import access
+from ..services import access, fa
 from ..services.similarity import INDEX
 
 router = APIRouter(prefix="/api", tags=["search"], dependencies=[Depends(get_current_user)])
@@ -20,7 +20,7 @@ STATUS_WORDS = {
     "published": "Published", "draft": "Draft", "drafts": "Draft", "archived": "Archived",
     "approved": "Published", "pending": "Under Review",
 }
-TEXT_COLUMNS = ["job_title", "job_code", "mission", "context", "responsibilities_text", "education_text",
+TEXT_COLUMNS = ["job_title", "job_title_en", "job_code", "mission", "context", "responsibilities_text", "education_text",
                 "experience_text", "location", "reports_to", "trainings_text", "performance_standards"]
 
 
@@ -56,7 +56,7 @@ def parse_query(db: Session, q: str) -> tuple[str, dict]:
 
 def _scoped_search(db: Session, visible: set[int], q: str, text: str, parsed: dict, limit: int, status: str, grade: str, division: str) -> dict:
     """Search for people without draft access: matches the current PUBLISHED content only."""
-    needle = text.lower()
+    needle = fa.norm(text)
     hits = []
     for pid in visible:
         prof = db.get(models.JobProfile, pid)
@@ -70,9 +70,9 @@ def _scoped_search(db: Session, visible: set[int], q: str, text: str, parsed: di
             continue
         score, match = 1, "filter"
         if needle:
-            title, code = d.get("job_title", "").lower(), (d.get("job_code") or "").lower()
-            blob = " ".join(str(d.get(f, "")) for f in TEXT_COLUMNS).lower()
-            names = " ".join([c["name"] for c in d.get("competencies", [])] + [s["name"] for s in d.get("skills", [])]).lower()
+            title, code = fa.norm(d.get("job_title", "") + " " + d.get("job_title_en", "")), fa.norm(d.get("job_code") or "")
+            blob = fa.norm(" ".join(str(d.get(f, "")) for f in TEXT_COLUMNS))
+            names = fa.norm(" ".join([c["name"] for c in d.get("competencies", [])] + [s["name"] for s in d.get("skills", [])]))
             if needle in title:
                 score, match = 3, "title"
             elif needle == code:
@@ -129,17 +129,19 @@ def search(
                           "match": match, "score": score}
 
     if text:
-        like = _like(text)
-        for p in base.filter(or_(*[getattr(models.JobProfile, c).ilike(like, escape="\\") for c in TEXT_COLUMNS])).limit(limit * 3).all():
-            in_title = text.lower() in p.job_title.lower()
+        likes = fa.like_variants(text)
+        like = likes[0]
+        needle_n = fa.norm(text)
+        for p in base.filter(models.JobProfile.search_text.like("%" + needle_n.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", escape="\\")).limit(limit * 3).all():
+            in_title = fa.norm(text) in fa.norm(p.job_title + " " + p.job_title_en)
             add(p, 3 if in_title else (2 if text.lower() == (p.job_code or "").lower() else 1), "title" if in_title else "text")
         for p in (base.join(models.ProfileCompetency, models.ProfileCompetency.profile_id == models.JobProfile.id)
                   .join(models.Competency, models.Competency.id == models.ProfileCompetency.competency_id)
-                  .filter(models.Competency.name.ilike(like, escape="\\")).limit(limit * 2).all()):
+                  .filter(or_(*[models.Competency.name.ilike(lk, escape="\\") for lk in likes])).limit(limit * 2).all()):
             add(p, 1, "competency")
         for p in (base.join(models.ProfileSkill, models.ProfileSkill.profile_id == models.JobProfile.id)
                   .join(models.Skill, models.Skill.id == models.ProfileSkill.skill_id)
-                  .filter(models.Skill.name.ilike(like, escape="\\")).limit(limit * 2).all()):
+                  .filter(or_(*[models.Skill.name.ilike(lk, escape="\\") for lk in likes])).limit(limit * 2).all()):
             add(p, 1, "skill")
         if semantic or len(hits) < 5:
             for pid, score in INDEX.similar(db, text=text, top=limit):
@@ -161,16 +163,16 @@ def autocomplete(q: str = Query(..., min_length=1), db: Session = Depends(get_db
         db.query(models.JobProfile)
         .options(joinedload(models.JobProfile.grade))
         .filter(models.JobProfile.is_active.is_(True),
-                or_(models.JobProfile.job_title.ilike(like, escape="\\"), models.JobProfile.job_code.ilike(like, escape="\\")))
+                models.JobProfile.search_text.like("%" + fa.norm(q).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"))
         .order_by(models.JobProfile.job_title).limit(60 if visible is not None else 10).all()
     )
     if visible is not None:  # match on the published title / code, not on the working copy
-        needle = q.lower()
+        needle = fa.norm(q)
         out = []
         for pid in sorted(visible):
             snap = access.current_published_version(db, pid)
             d = snap.snapshot if snap else None
-            if d and (needle in d.get("job_title", "").lower() or needle in (d.get("job_code") or "").lower()):
+            if d and (needle in fa.norm(d.get("job_title", "") + " " + d.get("job_title_en", "")) or needle in fa.norm(d.get("job_code") or "")):
                 out.append({"id": pid, "job_title": d.get("job_title", ""), "job_code": d.get("job_code", ""), "grade": d.get("grade_code") or ""})
         return sorted(out, key=lambda x: x["job_title"])[:10]
     return [{"id": p.id, "job_title": p.job_title, "job_code": p.job_code, "grade": p.grade.code if p.grade else ""} for p in rows]

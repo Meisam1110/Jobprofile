@@ -13,9 +13,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .config import settings
 from .database import SessionLocal, migrate
-from .routers import admin, ai, auth, importexport, inbox, insights, org, profiles, reports, search
+from .routers import admin, ai, auth, importexport, inbox, insights, library, org, profiles, reports, search
 from .security import get_secret
 from .services import reviews
+from . import models
 from .config import schema_changes_allowed
 from .services.settingsvc import seed_reference_data
 from .services.similarity import INDEX
@@ -28,6 +29,10 @@ async def lifespan(_app: FastAPI):
         db = SessionLocal()
         try:
             seed_reference_data(db)  # grade scale only — the system starts with no profiles, people or accounts
+            stale = db.query(models.JobProfile).filter(models.JobProfile.search_text == "").all()  # rows from before the search column existed
+            for prof in stale:
+                prof.search_text = models.compute_search_text(prof)
+            db.commit()
         finally:
             db.close()
     get_secret()
@@ -52,7 +57,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
-for module in (auth, profiles, search, insights, inbox, org, importexport, reports, admin, ai):
+for module in (auth, profiles, search, insights, inbox, org, importexport, reports, admin, ai, library):
     app.include_router(module.router)
 
 

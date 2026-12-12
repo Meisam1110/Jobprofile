@@ -24,7 +24,7 @@ from . import models
 from .config import settings
 from .database import SessionLocal, get_db
 
-ROLE_RANK = {"employee": 0, "manager": 1, "hrbp": 2, "hr": 3, "oa": 4, "admin": 5}
+ROLE_RANK = {"employee": 0, "auditor": 0, "manager": 1, "hrbp": 2, "hr": 3, "oa": 4, "admin": 5}
 ROLES = list(ROLE_RANK)
 PBKDF2_ITERATIONS = 240_000
 

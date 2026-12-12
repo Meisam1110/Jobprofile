@@ -38,6 +38,8 @@ class OrgUnitOut(ORMModel):
 
 class CompetencyOut(ORMModel):
     id: int
+    code: str = ""
+    status: str = "active"
     name: str
     comp_type: str
     category: str = ""
@@ -51,6 +53,7 @@ class SkillOut(ORMModel):
 
 # --------------------------------------------------------- profile parts
 class ResponsibilityIn(BaseModel):
+    title: str = ""
     text: str
     pct_time: float | None = None
     frequency: str = ""
@@ -78,7 +81,10 @@ class KPIOut(KPIIn, ORMModel):
 
 
 class ProfileCompetencyIn(BaseModel):
-    name: str
+    name: str = ""
+    code: str = ""  # library code (preferred over the name when given)
+    reason: str = ""
+    responsibilities: list[int] = Field(default_factory=list)  # sort_order of related responsibilities
     comp_type: str = "Technical"
     category: str = ""
     required_level: str = ""
@@ -89,6 +95,8 @@ class ProfileCompetencyIn(BaseModel):
 
 class ProfileCompetencyOut(ORMModel):
     id: int
+    reason: str = ""
+    responsibility_refs: list[int] = Field(default_factory=list)
     competency: CompetencyOut
     required_level: str = ""
     desired_level: str = ""
@@ -153,7 +161,9 @@ class CareerPathEdge(BaseModel):
 class ProfileCreate(BaseModel):
     """Everything a profile contains. Used for create, update (merged) and restore."""
 
-    job_title: str = Field(min_length=1, max_length=255)
+    job_title: str = Field(min_length=1, max_length=255)  # in the reference language of the profile (Persian)
+    job_title_en: str = ""
+    owner: str = ""
     job_code: str = ""
     position_code: str = ""
     sub_family: str = ""
@@ -277,6 +287,7 @@ class WorkflowAction(BaseModel):
     action: str  # submit|approve|reject|archive|restore|comment|force_publish
     comment: str = ""
     password: str = ""  # re-entered to digitally sign (required when publishing)
+    allow_untranslated: bool = False  # final approver may publish before the English translation is approved (when the policy requires it)
     effective_date: datetime | None = None  # publishing: when the new version replaces the current one (default: now)
     expected_status: str = ""  # status the client saw; a different current status means someone else acted first (409)
 
