@@ -16,6 +16,7 @@ from .database import SessionLocal, migrate
 from .routers import admin, ai, auth, importexport, inbox, insights, org, profiles, reports, search
 from .security import get_secret
 from .services import reviews
+from .config import schema_changes_allowed
 from .services.settingsvc import seed_reference_data
 from .services.similarity import INDEX
 
@@ -23,11 +24,12 @@ from .services.similarity import INDEX
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     migrate()
-    db = SessionLocal()
-    try:
-        seed_reference_data(db)  # grade scale only — the system starts with no profiles, people or accounts
-    finally:
-        db.close()
+    if schema_changes_allowed():
+        db = SessionLocal()
+        try:
+            seed_reference_data(db)  # grade scale only — the system starts with no profiles, people or accounts
+        finally:
+            db.close()
     get_secret()
     INDEX.dirty = True
     reviews.start_scheduler()

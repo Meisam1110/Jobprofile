@@ -29,6 +29,10 @@ const FA: Record<string, string> = {
   "A newer version takes effect on": "نسخهٔ جدیدتر اجرا می‌شود از",
   "This is the approved version. Drafts and proposals are not shown.": "این نسخهٔ تأییدشده است. پیش‌نویس‌ها و پیشنهادهای در حال بررسی نمایش داده نمی‌شوند.",
   Loading: "در حال بارگذاری",
+  "The single source of truth for every job profile: job architecture, competencies, approval workflow, career paths, succession, analytics and AI assistance.":
+    "مرجع یکپارچهٔ شرح شغل‌ها: ساختار مشاغل، شایستگی‌ها، گردش تأیید، مسیر شغلی، جانشین‌پروری، تحلیل و دستیار هوشمند.",
+  "Versioned profiles with digital sign-off": "نسخه‌بندی شرح شغل‌ها با امضای دیجیتال", "Import from Excel, CSV, Word and PDF": "ورود اطلاعات از Excel، CSV، Word و PDF",
+  "Skill-gap and succession insight": "تحلیل شکاف مهارت و جانشین‌پروری", "Reports, exports and an open API": "گزارش، خروجی و API مستند",
 };
 
 interface Ctx { lang: Lang; dir: "rtl" | "ltr"; setLang: (l: Lang) => void; t: (s: string) => string; num: (n: number | string) => string }

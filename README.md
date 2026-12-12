@@ -64,10 +64,16 @@ library are bundled; no internet needed. See `packaging/windows/README.txt`.
 
 Roles: **employee < manager < HR < OA specialist < admin**. The OA specialist gives the **final approval**; the UI hides what a role cannot do and the API enforces it.
 
+> **Spec v4 (Persian master spec):** see `docs/12-v4-spec-plan-and-coverage.md` for the plan, technical assumptions and an honest
+> coverage table (what is done and tested, what is partial, what is not started).
+
 ## Configuration (environment variables, prefix `JPMS_`)
 
 | Variable | Purpose |
 |---|---|
+| `SQLSERVER_CONNECTION`, `DB_SCHEMA`, `AUTO_MIGRATE` | SQL Server (ODBC-style connection string), schema (e.g. `JP`), and whether start-up may create tables (never automatic on SQL Server; use `scripts/generate_schema_sql.py`) |
+| `CAPTCHA_ENABLED`, `TOKEN_HOURS` | sign-in CAPTCHA (default on) and session length (default 8 h) |
+| `LDAP_ALLOW_UNMAPPED`, `LDAP_ID_ATTR` | directory users must be mapped beforehand (default); stable id attribute |
 | `DATABASE_URL` | default SQLite file; set a PostgreSQL URL for many users (`postgresql+psycopg2://...`) |
 | `LDAP_URL`, `LDAP_DOMAIN`, `LDAP_BASE_DN`, `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD`, `LDAP_GROUP_MAP`, `LDAP_DEFAULT_ROLE`, … | Active Directory sign-in (see `docs/09-installation-guide.md`) |
 | `AUTH_SECRET` | token-signing secret (generated and persisted automatically if unset) |

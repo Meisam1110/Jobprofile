@@ -14,3 +14,4 @@ uharfbuzz>=0.40
 PyJWT[crypto]>=2.8
 ldap3>=2.9
 psycopg2-binary>=2.9
+pyodbc>=5.0

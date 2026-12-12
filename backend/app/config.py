@@ -15,6 +15,15 @@ class Settings(BaseSettings):
 
     app_name: str = "Job Profile Management"
     database_url: str = f"sqlite:///{BASE_DIR / 'jobprofile.db'}"
+    # SQL Server (organisation database): an ADO/ODBC style connection string, e.g.
+    #   Server=<SQL_SERVER>;Database=Console;User ID=<SQL_USER>;Password=<SQL_PASSWORD>;Encrypt=True;TrustServerCertificate=True;
+    # takes precedence over database_url. Take it from the secret store / environment, never from the repository.
+    sqlserver_connection: str = ""
+    sqlserver_driver: str = "ODBC Driver 18 for SQL Server"
+    db_schema: str = ""  # e.g. "JP": every table lives in this schema (SQL Server / PostgreSQL)
+    # "auto": create / upgrade tables and seed the grade scale on start-up for SQLite and PostgreSQL, but NEVER on SQL Server;
+    # "true" / "false" force it. For SQL Server apply the reviewed script from scripts/generate_schema_sql.py instead.
+    auto_migrate: str = "auto"
     cors_origins: list[str] = ["*"]
     public_url: str = ""  # used for links in e-mails / webhooks, e.g. http://hr-server:8000
 
@@ -68,4 +77,27 @@ class Settings(BaseSettings):
     max_upload_mb: int = 50
 
 
+def _resolve_url(s: "Settings") -> str:
+    if s.sqlserver_connection.strip():
+        from urllib.parse import quote_plus
+
+        conn = s.sqlserver_connection.strip().rstrip(";")
+        if "driver=" not in conn.lower():
+            conn = f"DRIVER={{{s.sqlserver_driver}}};{conn}"
+        return "mssql+pyodbc:///?odbc_connect=" + quote_plus(conn)
+    return s.database_url
+
+
 settings = Settings()
+settings.database_url = _resolve_url(settings)
+settings.db_schema = settings.db_schema.strip()
+
+
+def schema_changes_allowed() -> bool:
+    """May start-up create / alter tables and seed reference data? (Never automatically on the organisation's SQL Server.)"""
+    mode = settings.auto_migrate.strip().lower()
+    if mode in ("true", "1", "yes"):
+        return True
+    if mode in ("false", "0", "no"):
+        return False
+    return not settings.database_url.startswith("mssql")

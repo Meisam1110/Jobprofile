@@ -17,3 +17,4 @@ ldap3>=2.9
 psycopg2-binary>=2.9          # PostgreSQL (used when JPMS_DATABASE_URL points to a postgresql:// server)
 # elasticsearch>=8            # OpenSearch/Elasticsearch adapter
 # redis>=5                    # Caching
+pyodbc>=5.0   # SQL Server (needs the ODBC Driver 18 for SQL Server)

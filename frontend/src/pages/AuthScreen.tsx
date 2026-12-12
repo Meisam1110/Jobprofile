@@ -48,15 +48,9 @@ export default function AuthScreen({ initialized, ldap, captcha, orgName, appNam
         <div className="bg-brand p-8 text-brand-ink">
           <div className="flex items-start justify-between gap-2"><div className="text-3xl font-black">{t(appName)}</div><LangSwitch className="bg-white/60 text-brand-ink hover:bg-white" /></div>
           {orgName && <div className="mt-1 text-sm font-semibold">{orgName}</div>}
-          <p className="mt-6 text-sm leading-relaxed">
-            The single source of truth for every job profile: job architecture, competencies, approval workflow, career paths,
-            succession, analytics and AI assistance.
-          </p>
+          <p className="mt-6 text-sm leading-relaxed">{t("The single source of truth for every job profile: job architecture, competencies, approval workflow, career paths, succession, analytics and AI assistance.")}</p>
           <ul className="mt-6 space-y-2 text-sm">
-            <li>• Versioned profiles with digital sign-off</li>
-            <li>• Import from Excel, CSV, Word and PDF</li>
-            <li>• Skill-gap and succession insight</li>
-            <li>• Reports, exports and an open API</li>
+            {["Versioned profiles with digital sign-off", "Import from Excel, CSV, Word and PDF", "Skill-gap and succession insight", "Reports, exports and an open API"].map((x) => <li key={x}>• {t(x)}</li>)}
           </ul>
         </div>
         <form className="p-8" onSubmit={submit}>

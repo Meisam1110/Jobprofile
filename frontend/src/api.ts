@@ -140,5 +140,8 @@ export const STATUS_STYLE: Record<string, string> = {
 };
 export const statusStyle = (s: string) => STATUS_STYLE[s] ?? "bg-amber-100 text-amber-900";
 
-export const fmtDate = (s?: string | null) => (s ? new Date(s.endsWith("Z") || s.includes("+") ? s : s + "Z").toLocaleDateString() : "—");
-export const fmtDateTime = (s?: string | null) => (s ? new Date(s.endsWith("Z") || s.includes("+") ? s : s + "Z").toLocaleString() : "—");
+// Dates are stored in UTC and shown in the viewer's time zone; Persian UI uses the Persian (Jalali) calendar and digits.
+const locale = () => (document.documentElement.lang === "fa" ? "fa-IR-u-ca-persian" : undefined);
+const asDate = (s: string) => new Date(s.endsWith("Z") || s.includes("+") ? s : s + "Z");
+export const fmtDate = (s?: string | null) => (s ? asDate(s).toLocaleDateString(locale()) : "—");
+export const fmtDateTime = (s?: string | null) => (s ? asDate(s).toLocaleString(locale()) : "—");

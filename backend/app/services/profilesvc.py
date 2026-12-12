@@ -144,6 +144,8 @@ def generate_job_code(db: Session, division_name: str | None) -> str:
     if division_name:
         unit = db.query(models.OrgUnit).filter_by(name=division_name, unit_type="division").first()
         code = (unit.code if unit and unit.code else "".join(w[0] for w in division_name.split() if w[:1].isalnum())).upper()[:5]
+        if not (code.isascii() and code.isalnum()):  # codes stay ASCII even for Persian division names
+            code = ""
     prefix = f"JP-{code or 'GEN'}"
     highest = 1000
     for (existing,) in db.query(models.JobProfile.job_code).filter(models.JobProfile.job_code.like(prefix + "-%")).all():

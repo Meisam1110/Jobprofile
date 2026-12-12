@@ -1,4 +1,5 @@
-from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy import DateTime, MetaData, String, Text, create_engine, event, inspect, text
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
@@ -25,7 +26,24 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 class Base(DeclarativeBase):
-    pass
+    # JPMS_DB_SCHEMA puts every table into one schema (e.g. "JP"), so nothing is created outside the permitted area
+    metadata = MetaData(schema=settings.db_schema or None)
+
+
+# SQL Server: store ALL text as Unicode (Persian + English). SQLAlchemy would otherwise create VARCHAR columns.
+@compiles(String, "mssql")
+def _mssql_unicode_string(type_, compiler, **kw):
+    return f"NVARCHAR({type_.length})" if type_.length else "NVARCHAR(MAX)"
+
+
+@compiles(DateTime, "mssql")
+def _mssql_datetime2(type_, compiler, **kw):
+    return "DATETIME2"
+
+
+@compiles(Text, "mssql")
+def _mssql_unicode_text(type_, compiler, **kw):
+    return "NVARCHAR(MAX)"
 
 
 def get_db():
@@ -42,6 +60,10 @@ def migrate() -> list[str]:
     Lets an installed database keep its data when a new version adds fields
     (only additive changes — columns are never dropped or retyped).
     """
+    from .config import schema_changes_allowed
+
+    if not schema_changes_allowed():
+        return []  # the schema is managed by reviewed scripts (scripts/generate_schema_sql.py), never changed automatically
     if engine.dialect.name != "postgresql":
         return _migrate()
     # Several worker processes start at the same time: let exactly one run the migration.

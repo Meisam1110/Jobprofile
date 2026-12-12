@@ -123,6 +123,20 @@ Passwords travel over plain HTTP otherwise.
 The in-app review scan runs automatically (`JPMS_SCAN_INTERVAL_HOURS`).
 **Upgrades.** Deploy the new version and restart: the schema is migrated additively on start.
 
+## SQL Server (organisation database)
+
+```bash
+JPMS_SQLSERVER_CONNECTION="Server=<SQL_SERVER>;Database=Console;User ID=<SQL_USER>;Password=<SQL_PASSWORD>;Encrypt=True;TrustServerCertificate=True;"
+JPMS_DB_SCHEMA=JP          # every table is created inside this schema only
+```
+- Needs the *ODBC Driver 18 for SQL Server* on the machine (`pyodbc` is bundled with the Windows installer). Take the connection string from your secret store /
+  environment; it must not be committed or logged. Set `Encrypt=True` and a valid certificate in production (`TrustServerCertificate=True` is only for a test server).
+- **The application never changes the SQL Server structure or data on its own.** Start-up does not create tables or seed data there
+  (`JPMS_AUTO_MIGRATE=auto`). Generate the script, have it reviewed, apply it to the **development** database first, then to the target:
+  `python scripts/generate_schema_sql.py --dialect mssql --schema JP > jp_schema.sql`
+- Status: the script is generated and reviewed offline (34 tables, all text `NVARCHAR`, dates `DATETIME2`); it has **not** been run against a real SQL Server,
+  and the real `Console` / `JP` structure (including `JP.AccessAudit`) has not been mapped yet - see `docs/12-v4-spec-plan-and-coverage.md`.
+
 ## Active Directory (LDAP) sign-in
 
 People type their normal Windows/domain username and password into the sign-in form. The server checks them
@@ -145,7 +159,9 @@ JPMS_LDAP_DEFAULT_ROLE=employee                       # role of domain users in 
   and - if `employeeID` matches a People record (`JPMS_LDAP_EMPLOYEE_ATTR`) or the e-mail matches - linked to that employee.
 - **Local accounts keep working.** Keep at least one local administrator (the one created at first start) as a
   break-glass account for when the domain controller is unreachable. A domain account can never take over a local
-  account of the same name.
+  account of the same name. **Directory users must be mapped beforehand** (Administration > Users > add user with `auth_source` ldap, or set
+  `JPMS_LDAP_ALLOW_UNMAPPED=true` to create accounts on first sign-in). The account is matched on the stable id attribute (`JPMS_LDAP_ID_ATTR`,
+  default `employeeID`) so a renamed user or changed e-mail never creates a second account.
 - **Signatures.** Approving with a digital signature re-checks the user's domain password against the directory.
 - **Security.** Use `ldaps://` (or `JPMS_LDAP_START_TLS=true`); a plain `ldap://` bind sends the password unencrypted.
   Use `JPMS_LDAP_CA_FILE` for an internal CA. Nested groups: `JPMS_LDAP_NESTED_GROUPS=true` (AD matching rule in chain).
