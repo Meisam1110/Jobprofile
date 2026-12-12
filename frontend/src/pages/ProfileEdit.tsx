@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { ApiError, atLeast, errorMessage, get, post, put } from "../api";
+import { useI18n } from "../i18n";
 import { ConflictDialog, ConflictInfo } from "../components/profile/ConflictDialog";
+import { LibraryPicker } from "../components/profile/LibraryPicker";
 import { Rows, SectionCard, Total } from "../components/profile/editor";
 import { AIResult, CompetencyRow, ProfileDetail, ProfileForm } from "../types";
 import { ErrorBox, Field, Loading, useAction, useAsync, useAuth, useDebounced, useTaxonomy, useToast } from "../ui";
@@ -28,9 +30,9 @@ function fromDetail(p: ProfileDetail): ProfileForm {
     responsibilities_text: p.responsibilities_text, collaboration_text: p.collaboration_text, authorities_text: p.authorities_text, education_text: p.education_text,
     experience_text: p.experience_text, trainings_text: p.trainings_text, behavioral_text: p.behavioral_text, working_conditions: p.working_conditions, performance_standards: p.performance_standards,
     collaboration: p.collaboration ?? {}, authority_matrix: p.authority_matrix ?? [], success_profile: p.success_profile ?? {}, work_conditions: p.work_conditions ?? {}, custom_fields: p.custom_fields ?? {},
-    responsibilities: p.responsibilities.map((r) => ({ text: r.text, pct_time: r.pct_time, frequency: r.frequency, key_tasks: r.key_tasks, deliverables: r.deliverables, decision_authority: r.decision_authority, sort_order: r.sort_order })),
+    responsibilities: p.responsibilities.map((r) => ({ title: r.title ?? "", text: r.text, pct_time: r.pct_time, frequency: r.frequency, key_tasks: r.key_tasks, deliverables: r.deliverables, decision_authority: r.decision_authority, sort_order: r.sort_order })),
     kpis: p.kpis.map((k) => ({ name: k.name, kpi_type: k.kpi_type, weight: k.weight, owner: k.owner, formula: k.formula, measurement_method: k.measurement_method })),
-    competencies: p.profile_competencies.map((c) => ({ name: c.competency.name, comp_type: c.competency.comp_type, category: c.competency.category, required_level: c.required_level, desired_level: c.desired_level, importance: c.importance, assessment_method: c.assessment_method })),
+    competencies: p.profile_competencies.map((c) => ({ name: c.competency.name, code: c.competency.code ?? "", reason: c.reason ?? "", responsibilities: c.responsibility_refs ?? [], comp_type: c.competency.comp_type, category: c.competency.category, required_level: c.required_level, desired_level: c.desired_level, importance: c.importance, assessment_method: c.assessment_method })),
     skills: p.profile_skills.map((s) => ({ name: s.skill.name, requirement: s.requirement, level: s.level, category: s.skill.category })),
     qualifications: p.qualifications.map((q) => ({ qual_type: q.qual_type, text: q.text, mandatory: q.mandatory })),
     learning: p.learning_items.map((l) => ({ item_type: l.item_type, title: l.title, description: l.description })),
@@ -64,11 +66,13 @@ export default function ProfileEdit() {
   const { tax } = useTaxonomy();
   const toast = useToast();
   const { busy, run } = useAction();
-  const [form, setForm] = useState<ProfileForm>(EMPTY);
+  const { lang: uiLang } = useI18n();
+  const [form, setForm] = useState<ProfileForm>({ ...EMPTY, language: uiLang });  // new profiles are written in the interface language (Persian is the reference language)
   const [original, setOriginal] = useState<ProfileDetail | null>(null);
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
   const [conflict, setConflict] = useState<ConflictInfo | null>(null);
+  const [picker, setPicker] = useState(false);
   const [others, setOthers] = useState<{ username: string; full_name: string }[]>([]);
   const [dup, setDup] = useState<{ exact: { id: number; job_title: string }[]; similar: { id: number; job_title: string }[] } | null>(null);
   const loaded = useAsync(async () => (isNew ? null : get<ProfileDetail>(`/api/profiles/${id}`)), [id]);
@@ -313,7 +317,7 @@ export default function ProfileEdit() {
               </div>)} />
         </SectionCard>
 
-        <SectionCard id="competencies" title="Competency framework" hint="Technical, behavioral, leadership, digital, AI and future competencies." actions={<button className="btn-ghost" disabled={busy} onClick={aiCompetencies}>✨ Suggest</button>}>
+        <SectionCard id="competencies" title="Competency framework" hint="Technical, behavioral, leadership, digital, AI and future competencies." actions={<div className="flex gap-2"><button className="btn-brand" onClick={() => setPicker(true)}>📚 Library</button><button className="btn-ghost" disabled={busy} onClick={aiCompetencies}>✨ Suggest</button></div>}>
           <datalist id="comp-catalog">{catalog.data?.items.map((c) => <option key={c.name + c.comp_type} value={c.name} />)}</datalist>
           <Rows items={form.competencies} onChange={(v) => set("competencies", v)} addLabel="Add competency" empty="No competencies yet." blank={() => ({ name: "", comp_type: "Technical", category: "", required_level: "Intermediate", desired_level: "", importance: "", assessment_method: "" })}
             render={(c, u) => (
@@ -422,6 +426,7 @@ export default function ProfileEdit() {
           <div className="mt-2 flex justify-end gap-2"><button className="btn-ghost" onClick={() => navigate(-1)}>Cancel</button><button className="btn-primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save profile"}</button></div>
         </SectionCard>
       </div>
+      {picker && <LibraryPicker profileId={original?.id} have={form.competencies.map((c) => c.code ?? "").filter(Boolean)} onAdd={(rows) => { set("competencies", [...form.competencies, ...rows]); toast.ok(`${rows.length} competency added`); }} onClose={() => setPicker(false)} />}
       {conflict && <ConflictDialog info={conflict} onResolve={applyResolution} onClose={() => setConflict(null)} />}
     </div>
   );

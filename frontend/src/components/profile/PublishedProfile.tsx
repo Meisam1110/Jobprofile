@@ -5,7 +5,7 @@ import { Section } from "../../ui";
 
 export interface PublishedView {
   id: number; version_no: number; effective_date: string | null; published_by: string; status: string;
-  content: Record<string, unknown>; pending_versions: { version_no: number; effective_date: string | null }[];
+  content: Record<string, unknown>; translations?: Record<string, Record<string, string>>; pending_versions: { version_no: number; effective_date: string | null }[];
 }
 type Row = Record<string, unknown>;
 const text = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
@@ -17,8 +17,11 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
 const Prose = ({ value }: { value: unknown }) => (text(value).trim() ? <p className="whitespace-pre-wrap text-sm leading-7">{text(value)}</p> : null);
 
 export function PublishedProfile({ view }: { view: PublishedView }) {
-  const { t, num } = useI18n();
-  const c = view.content;
+  const { t, num, lang } = useI18n();
+  // show the approved translation when the interface language differs from the language the profile was written in
+  const own = (view.content.language as string) || "fa";
+  const overlay = lang !== own ? view.translations?.[lang] ?? {} : {};
+  const c = { ...view.content, ...Object.fromEntries(Object.entries(overlay).filter(([, v]) => v)) } as Record<string, unknown>;
   const pending = view.pending_versions.find((v) => v.effective_date);
   const resp = rows(c.responsibilities);
   const comps = rows(c.competencies);

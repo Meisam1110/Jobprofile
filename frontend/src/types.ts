@@ -8,9 +8,9 @@ export interface ProfileSummary {
   status: string; is_active: boolean; is_template: boolean; version: number; updated_at: string; approved_date: string | null;
   grade: Grade | null; role_family: NamedRef | null; job_family: NamedRef | null; division: OrgUnitRef | null; department: OrgUnitRef | null;
 }
-export interface Responsibility { id?: number; text: string; pct_time: number | null; frequency: string; key_tasks: string; deliverables: string; decision_authority: string; sort_order: number }
+export interface Responsibility { id?: number; title?: string; text: string; pct_time: number | null; frequency: string; key_tasks: string; deliverables: string; decision_authority: string; sort_order: number }
 export interface KPI { id?: number; name: string; kpi_type: string; weight: number | null; owner: string; formula: string; measurement_method: string }
-export interface ProfileCompetency { id: number; competency: { id: number; name: string; comp_type: string; category: string }; required_level: string; desired_level: string; importance: string; assessment_method: string }
+export interface ProfileCompetency { id: number; reason?: string; responsibility_refs?: number[]; competency: { id: number; code?: string; status?: string; name: string; comp_type: string; category: string }; required_level: string; desired_level: string; importance: string; assessment_method: string }
 export interface ProfileSkill { id: number; skill: { id: number; name: string; category: string }; requirement: string; level: number }
 export interface Qualification { id?: number; qual_type: string; text: string; mandatory: boolean }
 export interface LearningItem { id?: number; item_type: string; title: string; description: string }
@@ -30,7 +30,7 @@ export interface ProfileDetail extends ProfileSummary {
 }
 
 /** Editable form model (mirrors the API's ProfileCreate). */
-export interface CompetencyRow { name: string; comp_type: string; category: string; required_level: string; desired_level: string; importance: string; assessment_method: string }
+export interface CompetencyRow { name: string; code?: string; reason?: string; responsibilities?: number[]; comp_type: string; category: string; required_level: string; desired_level: string; importance: string; assessment_method: string }
 export interface SkillRow { name: string; requirement: string; level: number; category: string }
 export interface ProfileForm {
   job_title: string; job_code: string; position_code: string; sub_family: string; org_level: string; location: string;

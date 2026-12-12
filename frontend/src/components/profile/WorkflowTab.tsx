@@ -7,8 +7,8 @@ import { Empty, ErrorBox, Field, Modal, Section, StatusPill, useAction, useAsync
 interface Options { status: string; actions: { action: string; target: string; needs_signature: boolean }[]; final_approval_role?: string; final_approval_strict?: boolean }
 interface Gate { blocking: string[]; warnings: string[]; ok: boolean }
 
-const LABEL: Record<string, string> = { submit: "Submit for approval", approve: "Approve", reject: "Return to draft", withdraw: "Withdraw from review", archive: "Archive", restore: "Restore", force_publish: "Publish immediately (final approver)" };
-const NEEDS_COMMENT = new Set(["reject", "force_publish"]);
+const LABEL: Record<string, string> = { submit: "Submit for approval", approve: "Approve", return: "Return for changes", reject: "Reject", withdraw: "Withdraw from review", archive: "Archive", restore: "Restore", force_publish: "Publish immediately (final approver)" };
+const NEEDS_COMMENT = new Set(["reject", "return", "force_publish"]);
 
 export function WorkflowTab({ p, events, onChanged, reloadEvents }: { p: ProfileDetail; events: WorkflowEvent[]; onChanged: () => void; reloadEvents: () => void }) {
   const { tax } = useTaxonomy();
@@ -68,7 +68,7 @@ export function WorkflowTab({ p, events, onChanged, reloadEvents }: { p: Profile
             <Field label="Comment" hint="Required when returning to draft or publishing immediately."><textarea className="input" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Add context for the next reviewer or the author" /></Field>
             {signing && <Field label="Digital signature — re-enter your password" hint="Your signature records who approved, when, and a fingerprint of the exact content approved."><input type="password" className="input max-w-sm" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>}
             <div className="flex flex-wrap gap-2">
-              {acts.map((a) => <button key={a.action} className={a.action === "reject" ? "btn-danger" : a.action === "approve" || a.action === "submit" || a.action === "force_publish" ? "btn-primary" : "btn-ghost"} disabled={busy || (a.action === "submit" && gate.data?.ok === false)} onClick={() => act(a.action, a.needs_signature)} title={`→ ${a.target}`}>{LABEL[a.action] ?? a.action}{a.needs_signature && " ✍️"}</button>)}
+              {acts.map((a) => <button key={a.action} className={a.action === "reject" || a.action === "return" ? "btn-danger" : a.action === "approve" || a.action === "submit" || a.action === "force_publish" ? "btn-primary" : "btn-ghost"} disabled={busy || (a.action === "submit" && gate.data?.ok === false)} onClick={() => act(a.action, a.needs_signature)} title={`→ ${a.target}`}>{LABEL[a.action] ?? a.action}{a.needs_signature && " ✍️"}</button>)}
               <button className="btn-ghost" disabled={busy || !comment.trim()} onClick={addComment}>Comment only</button>
             </div>
             <div className="mt-2"><ErrorBox message={error} /></div>

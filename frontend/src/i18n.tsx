@@ -10,7 +10,8 @@ const FA: Record<string, string> = {
   // navigation
   Dashboard: "نمای کلی", "Job Profiles": "شرح شغل‌ها", "My job profile": "شرح شغل من", Approvals: "صندوق تأییدها", Compare: "مقایسه",
   Organization: "ساختار سازمانی", Reports: "گزارش‌ها", "My Career": "مسیر شغلی من", "AI Assistant": "دستیار هوشمند", "Import / Export": "ورود / خروج اطلاعات",
-  Administration: "مدیریت سامانه", Password: "رمز عبور", "Sign out": "خروج", Language: "زبان",
+  Administration: "مدیریت سامانه", "Key indicators": "شاخص‌های کلیدی", "Competency library": "کتابخانهٔ شایستگی", "Periodic reviews": "بازبینی دوره‌ای", "Bulk import": "ورود انبوه",
+  "Draft translation": "پیش‌نویس ترجمه", Password: "رمز عبور", "Sign out": "خروج", Language: "زبان",
   // roles
   Employee: "کارمند", Manager: "مدیر", "HR business partner": "شریک منابع انسانی (HRBP)", HR: "منابع انسانی", "OA specialist": "کارشناس ساختار سازمانی", Administrator: "مدیر سامانه",
   // sign-in

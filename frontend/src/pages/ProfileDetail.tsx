@@ -3,7 +3,9 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { atLeast, download, fmtDate, get, post } from "../api";
 import { AITab } from "../components/profile/AITab";
 import { CareerTab, EvaluationTab } from "../components/profile/CareerTab";
-import { HistoryTab, LanguagesTab, RTL } from "../components/profile/HistoryTab";
+import { HistoryTab, RTL } from "../components/profile/HistoryTab";
+import { QualityTab } from "../components/profile/QualityTab";
+import { TranslationsTab } from "../components/profile/TranslationsTab";
 import { OverviewTab, RequirementsTab, WorkTab } from "../components/profile/ViewTabs";
 import { WorkflowTab } from "../components/profile/WorkflowTab";
 import { ProfileDetail as Detail, WorkflowEvent } from "../types";
@@ -24,7 +26,7 @@ export default function ProfileDetail() {
 
   const p = profile.data;
   const canEdit = atLeast(user.role, "hr");
-  const tabs = useMemo(() => ["Overview", "Work", "Requirements", "Career & Talent", ...(canEdit ? ["Evaluation"] : []), "Languages", "History", "Workflow", "AI"] as const, [canEdit]);
+  const tabs = useMemo(() => ["Overview", "Work", "Requirements", "Career & Talent", ...(canEdit ? ["Evaluation", "Quality"] : []), "Languages", "History", "Workflow", "AI"] as const, [canEdit]);
   type Tab = (typeof tabs)[number];
   const tab = (tabs.includes(params.get("tab") as Tab) ? params.get("tab") : "Overview") as Tab;
 
@@ -91,10 +93,11 @@ export default function ProfileDetail() {
           {tab === "Requirements" && <RequirementsTab p={p} txt={txt} />}
           {tab === "Career & Talent" && <CareerTab p={p} />}
           {tab === "Evaluation" && <EvaluationTab p={p} onChanged={reloadAll} />}
-          {tab === "Languages" && <LanguagesTab p={p} onChanged={reloadAll} />}
+          {tab === "Languages" && <TranslationsTab p={p} onChanged={reloadAll} />}
           {tab === "History" && <HistoryTab p={p} onChanged={reloadAll} />}
           {tab === "Workflow" && <WorkflowTab p={p} events={events.data ?? []} onChanged={reloadAll} reloadEvents={events.reload} />}
           {tab === "AI" && <AITab p={p} />}
+          {tab === "Quality" && <QualityTab p={p} />}
         </div>
       </div>
     </div>

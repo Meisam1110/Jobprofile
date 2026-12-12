@@ -7,7 +7,11 @@ import Approvals from "./pages/Approvals";
 import Assistant from "./pages/Assistant";
 import AuthScreen from "./pages/AuthScreen";
 import Compare from "./pages/Compare";
+import BulkImport from "./pages/BulkImport";
 import Dashboard from "./pages/Dashboard";
+import Indicators from "./pages/Indicators";
+import Library from "./pages/Library";
+import Reviews from "./pages/Reviews";
 import ImportExport from "./pages/ImportExport";
 import MyCareer from "./pages/MyCareer";
 import MyProfile from "./pages/MyProfile";
@@ -24,6 +28,9 @@ interface AuthStatus { initialized: boolean; app_name: string; org_name: string;
 const NAV: { to: string; label: string; icon: string; min: string }[] = [
   { to: "/", label: "Dashboard", icon: "📊", min: "hrbp" },
   { to: "/my-profile", label: "My job profile", icon: "📄", min: "employee" },
+  { to: "/indicators", label: "Key indicators", icon: "📌", min: "manager" },
+  { to: "/library", label: "Competency library", icon: "📚", min: "employee" },
+  { to: "/reviews", label: "Periodic reviews", icon: "🔄", min: "hr" },
   { to: "/profiles", label: "Job Profiles", icon: "📁", min: "employee" },
   { to: "/approvals", label: "Approvals", icon: "✅", min: "manager" },
   { to: "/compare", label: "Compare", icon: "⚖️", min: "hr" },
@@ -32,6 +39,7 @@ const NAV: { to: string; label: string; icon: string; min: string }[] = [
   { to: "/my-career", label: "My Career", icon: "🧭", min: "employee" },
   { to: "/assistant", label: "AI Assistant", icon: "✨", min: "hr" },
   { to: "/import-export", label: "Import / Export", icon: "🔁", min: "hr" },
+  { to: "/bulk-import", label: "Bulk import", icon: "📥", min: "hr" },
   { to: "/admin", label: "Administration", icon: "🛡️", min: "hr" },
 ];
 
@@ -116,6 +124,10 @@ function Authenticated({ session, status, onLogout, onUser, onStatus }: { sessio
               <Routes>
                 <Route path="/" element={atLeast(user.role, "hrbp") ? <Dashboard /> : <Navigate to="/my-profile" />} />
                 <Route path="/my-profile" element={<MyProfile />} />
+                <Route path="/indicators" element={atLeast(user.role, "manager") ? <Indicators /> : <Navigate to="/" />} />
+                <Route path="/library" element={<Library />} />
+                <Route path="/reviews" element={atLeast(user.role, "hr") ? <Reviews /> : <Navigate to="/" />} />
+                <Route path="/bulk-import" element={atLeast(user.role, "hr") ? <BulkImport /> : <Navigate to="/" />} />
                 <Route path="/profiles" element={<Repository />} />
                 <Route path="/profiles/new" element={<ProfileEdit />} />
                 <Route path="/profiles/:id" element={<ProfileDetail />} />
