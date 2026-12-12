@@ -149,6 +149,11 @@ def can_view_working(db: Session, user: CurrentUser, profile: models.JobProfile)
         return True
     if user.at_least("manager") and profile.created_by == user.username:
         return True
+    if profile.status == "In Approval":  # configurable workflow: the people who have a task on it, plus whoever submitted it
+        from . import wfengine
+
+        req = wfengine.open_request(db, profile.id)
+        return bool(req and (req.submitted_by == user.username or any(r.profile_id == profile.id for r, _t in wfengine.pending_for(db, user))))
     cfg = get_setting(db, "workflow")
     if profile.status in wf.all_stages(cfg):
         role, final = wf.stage_actor_role(cfg, profile.status)

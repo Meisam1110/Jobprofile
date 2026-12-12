@@ -48,8 +48,11 @@ def run_review_scan(db: Session) -> dict:
         notif.notify(db, sorted(names), kind, f"'{p.job_title}' {label} (review date {review_date:%Y-%m-%d})", p.id)
         due += kind == "review_due"
         expired += kind == "profile_expired"
+    from . import wfengine
+
+    deadlines = wfengine.process_deadlines(db)
     db.commit()
-    return {"review_due": due, "expired": expired, "checked": len(profiles)}
+    return {"review_due": due, "expired": expired, "checked": len(profiles), **deadlines}
 
 
 _started = False

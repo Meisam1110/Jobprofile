@@ -14,6 +14,7 @@ from .. import models, schemas
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
 from ..services import access, fa, translations
+from ..services import wfengine
 from ..services import ai as ai_service
 from ..services import notifications as notif
 from ..services import workflow as wf
@@ -356,7 +357,10 @@ def update_profile(
 
     stages = wf.all_stages(get_setting(db, "workflow"))
     restarted = None
-    if profile.status in stages:
+    if profile.status == wfengine.IN_APPROVAL:
+        wfengine.cancel_for_edit(db, profile, user)
+        restarted = "Edited during approval - the approval request was withdrawn"
+    elif profile.status in stages:
         restarted = f"Edited during review ('{profile.status}') - review restarted"
     elif profile.status == "Published" and reapproval:
         restarted = "Edited after publication - re-approval required"
@@ -744,6 +748,9 @@ def workflow_options(profile_id: int, db: Session = Depends(get_db), user: Curre
     """Which actions the current user may take right now (drives the UI buttons)."""
     profile = load_profile(db, profile_id)
     cfg = get_setting(db, "workflow")
+    if wfengine.enabled(db):
+        return {"status": profile.status, "actions": wfengine.options_for(db, profile, user), "stages": [], "engine": "definitions",
+                "final_approval_role": wf.final_role(cfg), "final_approval_strict": cfg.get("final_approval_strict", True)}
     actions = []
     for action in ("submit", "approve", "reject", "withdraw", "archive", "restore", "force_publish"):
         try:
@@ -757,6 +764,25 @@ def workflow_options(profile_id: int, db: Session = Depends(get_db), user: Curre
             actions.append({"action": action, "target": target, "needs_signature": needs_sig})
     return {"status": profile.status, "actions": actions, "stages": [s for s in cfg["stages"]],
             "final_approval_role": wf.final_role(cfg), "final_approval_strict": cfg.get("final_approval_strict", True)}
+
+
+def _engine_action(db: Session, user: CurrentUser, profile: models.JobProfile, action: str, comment: str, payload) -> schemas.ProfileDetail:
+    """Actions while the configurable workflow engine is on (the linear stages are not used)."""
+    if action == "force_publish":
+        raise HTTPException(400, "'force_publish' is not available with the configurable workflow; the final approver gives the final approval")
+    if action == "submit":
+        check = completeness(db, profile)
+        if not check["ok"]:
+            raise HTTPException(422, {"message": "The profile is not ready for approval", "issues": check["blocking"]})
+        wfengine.submit(db, profile, user)
+    elif action == "withdraw":
+        wfengine.cancel(db, profile, user, comment)
+    else:
+        wfengine.decide(db, profile, user, action, comment, payload.password, payload.effective_date)
+    audit(db, user.username, f"workflow:{action}", "profile", profile.id, {"engine": True})
+    db.commit()
+    INDEX.dirty = True
+    return detail(load_profile(db, profile.id))
 
 
 @router.post("/{profile_id}/workflow", dependencies=[Depends(guard_working)], response_model=schemas.ProfileDetail)
@@ -778,6 +804,8 @@ def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Sessio
     if payload.expected_status and payload.expected_status != profile.status:
         raise HTTPException(409, {"code": "stale_status", "current_status": profile.status,
                                   "message": f"The profile is now '{profile.status}' - someone else already acted on it. Reload to see the current state."})
+    if wfengine.enabled(db) and action in ("submit", "approve", "return", "reject", "withdraw", "force_publish"):
+        return _engine_action(db, user, profile, action, comment, payload)
     cfg = get_setting(db, "workflow")
     target, min_role, needs_sig, final = wf.plan(cfg, profile.status, action)
     if action == "withdraw":

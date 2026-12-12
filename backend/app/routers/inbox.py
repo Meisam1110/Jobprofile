@@ -31,6 +31,12 @@ def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curr
             waiting.append({"id": p.id, "job_title": p.job_title, "job_code": p.job_code, "status": p.status,
                             "grade": p.grade.code if p.grade else "", "division": p.division.name if p.division else "",
                             "waiting_since": last or p.updated_at, "created_by": p.created_by})
+    from ..services import wfengine
+
+    for req, t in wfengine.pending_for(db, user):
+        prof = db.get(models.JobProfile, req.profile_id)
+        waiting.append({"id": prof.id, "job_title": prof.job_title, "job_code": prof.job_code, "status": t.step_name, "grade": prof.grade.code if prof.grade else "",
+                        "division": prof.division.name if prof.division else "", "waiting_since": t.created_at, "created_by": prof.created_by})
     drafts = []
     if user.at_least("hr"):
         for p in (db.query(models.JobProfile).filter(models.JobProfile.status == "Draft", models.JobProfile.is_active.is_(True),

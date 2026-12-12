@@ -33,7 +33,7 @@ def stage_role(cfg: dict, stage: str) -> str:
 
 
 def all_states(cfg: dict) -> list[str]:
-    return ["Draft", *all_stages(cfg), "Published", "Archived"]
+    return ["Draft", *all_stages(cfg), "In Approval", "Published", "Archived"]
 
 
 def next_after(cfg: dict, current: str) -> str:
