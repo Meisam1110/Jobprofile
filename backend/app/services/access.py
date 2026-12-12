@@ -115,8 +115,13 @@ def scope_profile_ids(db: Session, user: CurrentUser) -> set[int] | None:
     """Profiles inside the user's scope (None = all). Says nothing about drafts: see ``visible_profile_ids``."""
     if is_privileged(user):
         return None
+    from . import rbac
+
+    if user.role == "auditor":  # read-only auditors see every published profile
+        return {r[0] for r in db.query(models.JobProfile.id).all()}
     emp_ids = scope_employee_ids(db, user) or []
     ids = profile_ids_of_employees(db, emp_ids)
+    ids |= rbac.custom_profile_scope(db, user)  # custom roles: view / view_draft for their scopes
     if emp_ids:  # legacy link on the employee record: only for people who have no assignment records at all
         with_assignments = {r[0] for r in db.query(models.Assignment.employee_id).filter(models.Assignment.employee_id.in_(emp_ids)).distinct().all()}
         legacy = [e for e in emp_ids if e not in with_assignments]
@@ -146,6 +151,10 @@ def _working_ids_for(db: Session, user: CurrentUser) -> set[int]:
 def can_view_working(db: Session, user: CurrentUser, profile: models.JobProfile) -> bool:
     """May this user open the working copy (draft / proposal / in review)?"""
     if is_privileged(user):
+        return True
+    from . import rbac
+
+    if profile.id in rbac.custom_profile_scope(db, user, ("view_draft",)):  # 'view drafts' is its own permission, separate from approving
         return True
     if user.at_least("manager") and profile.created_by == user.username:
         return True

@@ -21,7 +21,7 @@ from ..security import ROLES, CurrentUser, get_current_user, require_role, reset
 from ..services import ai as ai_service
 from ..services import ldapauth
 from ..services import notifications as notif
-from ..services import reviews
+from ..services import rbac, reviews
 from ..services import workflow as wf
 from ..services.settingsvc import get_setting, seed_reference_data, set_setting
 from ..services.similarity import INDEX
@@ -445,7 +445,7 @@ def test_webhook(hook_id: int, db: Session = Depends(get_db), user: CurrentUser 
 # ------------------------------------------------------------------- audit
 @router.get("/admin/audit")
 def audit_logs(actor: str = "", action: str = "", q: str = "", page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500),
-               db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
+               db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("admin", "view_audit"))):
     query = db.query(models.AuditLog)
     if actor:
         query = query.filter(models.AuditLog.actor == actor)

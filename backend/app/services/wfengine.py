@@ -37,6 +37,18 @@ DEFAULT_DEFINITION = {
 }
 
 
+def notify_role(db: Session, role: str, kind: str, message: str, profile_id: int | None, exclude: str | None = None, exact: bool = False) -> None:
+    """Notify the holders of a built-in role, or of a custom role key."""
+    if role in ROLE_RANK:
+        notif.notify_role(db, role, kind, message, profile_id, exclude=exclude, exact=exact)
+        return
+    from . import rbac
+
+    names = [u.username for u in db.query(models.User).filter_by(is_active=True).all() if any(ur.role_key == role for ur in rbac.active_roles(db, u.id)) and u.username != exclude]
+    if names:
+        notif.notify(db, names, kind, message, profile_id)
+
+
 # ------------------------------------------------------------------ structure
 def stages(defn: dict) -> list[list[dict]]:
     out: list[list[dict]] = []
@@ -53,7 +65,7 @@ def step_by_key(defn: dict, key: str) -> dict | None:
     return next((s for s in defn.get("steps", []) if s.get("key") == key), None)
 
 
-def validate(defn: dict, final_role: str = "oa") -> list[str]:
+def validate(defn: dict, final_role: str = "oa", custom_roles: list[str] | None = None) -> list[str]:
     """Problems that stop a workflow from being activated (empty list = valid)."""
     errors: list[str] = []
     steps = defn.get("steps") if isinstance(defn, dict) else None
@@ -75,8 +87,8 @@ def validate(defn: dict, final_role: str = "oa") -> list[str]:
         t = ap.get("type")
         if t not in APPROVER_TYPES:
             errors.append(f"Step '{k}': approvers.type must be one of {', '.join(APPROVER_TYPES)}")
-        elif t == "role" and ap.get("role") not in ASSIGNABLE_ROLES:
-            errors.append(f"Step '{k}': role must be one of {', '.join(ASSIGNABLE_ROLES)}")
+        elif t == "role" and ap.get("role") not in ASSIGNABLE_ROLES and ap.get("role") not in (custom_roles or []):
+            errors.append(f"Step '{k}': role must be one of {', '.join(ASSIGNABLE_ROLES + list(custom_roles or []))}")
         elif t == "users" and not ap.get("users"):
             errors.append(f"Step '{k}': name at least one user")
         elif t == "hierarchy" and not (1 <= int(ap.get("levels", 1) or 0) <= 5):
@@ -203,8 +215,8 @@ def _activate(db: Session, req: models.WorkflowRequest, profile: models.JobProfi
                                            assignee_role=who if kind == "role" else "", assignee_user=who if kind == "user" else "", due_at=due))
             created = True
             if r["role"]:
-                notif.notify_role(db, r["role"], "approval_pending", f"'{profile.job_title}' is waiting for your review at '{step.get('name', step['key'])}'", profile.id,
-                                  exclude=req.submitted_by, exact=bool(step.get("final")))
+                notify_role(db, r["role"], "approval_pending", f"'{profile.job_title}' is waiting for your review at '{step.get('name', step['key'])}'", profile.id,
+                            exclude=req.submitted_by, exact=bool(step.get("final")))
             else:
                 notif.notify(db, r["users"], "approval_pending", f"'{profile.job_title}' is waiting for your review at '{step.get('name', step['key'])}'", profile.id)
         db.flush()
@@ -269,6 +281,13 @@ def eligible(db: Session, user: CurrentUser, task: models.WorkflowTask, step: di
             return True
         if task.assignee_role and role and _qualifies(db, name, task.assignee_role, role, final, cfg):
             return True
+        if task.assignee_role and task.assignee_role not in ROLE_RANK:  # a custom role key
+            from . import rbac
+
+            holder = user if name == user.username else None
+            uid = user.user_id if holder else (row.id if row else None)
+            if any(ur.role_key == task.assignee_role for ur in rbac.active_roles(db, uid)):
+                return True
     return False
 
 
@@ -460,7 +479,7 @@ def process_deadlines(db: Session) -> dict:
         remind_at = t.due_at - timedelta(days=int(step.get("remind_days", 0) or 0))
         label = f"'{profile.job_title}' at '{t.step_name}'"
         if t.reminded_at is None and now >= remind_at and now <= t.due_at:
-            (notif.notify_role(db, t.assignee_role, "approval_pending", f"Reminder: {label} is due {t.due_at:%Y-%m-%d}", profile.id, exact=bool(step.get("final")))
+            (notify_role(db, t.assignee_role, "approval_pending", f"Reminder: {label} is due {t.due_at:%Y-%m-%d}", profile.id, exact=bool(step.get("final")))
              if t.assignee_role else notif.notify(db, [t.assignee_user], "approval_pending", f"Reminder: {label} is due {t.due_at:%Y-%m-%d}", profile.id))
             t.reminded_at = now
             reminded += 1

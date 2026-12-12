@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 from .. import models
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
-from ..services import fa, library
+from ..services import fa, library, rbac
 from ..services import notifications as notif
 from ..services.versioning import audit
 
@@ -76,7 +76,7 @@ def _apply(db: Session, comp: models.Competency, p: dict) -> None:
 
 
 @router.post("/competencies", status_code=201)
-def propose_competency(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+def propose_competency(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("hr", "manage_library"))):
     write_allowed(user)
     code = str(payload.get("code") or "").strip() or library.next_code(db)
     if db.query(models.Competency).filter_by(code=code).first():
@@ -92,7 +92,7 @@ def propose_competency(payload: dict = Body(...), db: Session = Depends(get_db),
 
 
 @router.put("/competencies/{comp_id}")
-def edit_competency(comp_id: int, payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+def edit_competency(comp_id: int, payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("hr", "manage_library"))):
     """Proposed / in-review competencies can be edited by authors. An ACTIVE one can only be changed by the final approver
     (OA specialist) or an administrator; that raises its version."""
     write_allowed(user)
@@ -153,14 +153,14 @@ def competency_action(comp_id: int, action: str, payload: dict = Body(default={}
 
 
 @router.get("/competencies/{comp_id}/impact")
-def competency_impact(comp_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+def competency_impact(comp_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("hr", "manage_library"))):
     """Profiles that use this competency: look at it before retiring, replacing or merging."""
     _load(db, comp_id)
     return library.impact(db, comp_id)
 
 
 @router.get("/merge-impact")
-def merge_impact(source_id: int, target_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+def merge_impact(source_id: int, target_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("hr", "manage_library"))):
     _load(db, source_id), _load(db, target_id)
     both = {p["id"] for p in library.impact(db, source_id)["profiles"]} & {p["id"] for p in library.impact(db, target_id)["profiles"]}
     return {"source": library.impact(db, source_id), "target_count": library.impact(db, target_id)["count"], "profiles_with_both": sorted(both)}
@@ -192,7 +192,7 @@ def list_templates(job_family_id: int | None = None, grade_code: str = "", db: S
 
 
 @router.post("/templates", status_code=201)
-def create_template(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+def create_template(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("hr", "manage_library"))):
     name = str(payload.get("name", "")).strip()
     if not name:
         raise HTTPException(422, "A name is required")
@@ -215,7 +215,7 @@ def create_template(payload: dict = Body(...), db: Session = Depends(get_db), us
 
 
 @router.delete("/templates/{template_id}", status_code=204)
-def delete_template(template_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+def delete_template(template_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("hr", "manage_library"))):
     t = db.get(models.CompetencyTemplate, template_id)
     if t:
         db.delete(t)

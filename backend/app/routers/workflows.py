@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
-from ..services import wfengine
+from ..services import rbac, wfengine
 from ..services import workflow as wf
 from ..services.settingsvc import get_setting, set_setting
 from ..services.versioning import audit
@@ -28,6 +28,10 @@ def _final_role(db: Session) -> str:
     return wf.final_role(get_setting(db, "workflow"))
 
 
+def _custom(db: Session) -> list[str]:
+    return [r.key for r in db.query(models.Role).all()]
+
+
 @router.get("/workflows")
 def list_definitions(db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
     rows = db.query(models.WorkflowDefinition).order_by(models.WorkflowDefinition.name, models.WorkflowDefinition.version.desc()).all()
@@ -44,7 +48,7 @@ def get_definition(def_id: int, db: Session = Depends(get_db), user: CurrentUser
 
 @router.post("/workflows/validate")
 def validate_definition(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
-    errors = wfengine.validate(payload.get("definition") or {}, _final_role(db))
+    errors = wfengine.validate(payload.get("definition") or {}, _final_role(db), _custom(db))
     return {"valid": not errors, "errors": errors}
 
 
@@ -57,7 +61,7 @@ def preview_definition(payload: dict = Body(...), db: Session = Depends(get_db),
         defn = d.definition if d else None
     if not defn:
         raise HTTPException(422, "Provide a definition or definition_id")
-    errors = wfengine.validate(defn, _final_role(db))
+    errors = wfengine.validate(defn, _final_role(db), _custom(db))
     profile = db.get(models.JobProfile, int(payload["profile_id"])) if payload.get("profile_id") else None
     if payload.get("profile_id") and profile is None:
         raise HTTPException(404, "Job profile not found")
@@ -66,12 +70,12 @@ def preview_definition(payload: dict = Body(...), db: Session = Depends(get_db),
 
 
 @router.post("/workflows", status_code=201)
-def create_definition(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
+def create_definition(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("admin", "manage_workflow"))):
     """Save a new, immutable version of a workflow (not active until it is activated)."""
     write_allowed(user)
     name = str(payload.get("name", "")).strip()
     defn = payload.get("definition") or {}
-    errors = wfengine.validate(defn, _final_role(db))
+    errors = wfengine.validate(defn, _final_role(db), _custom(db))
     if not name:
         errors.append("A name is required")
     if errors:
@@ -85,12 +89,12 @@ def create_definition(payload: dict = Body(...), db: Session = Depends(get_db), 
 
 
 @router.post("/workflows/{def_id}/activate")
-def activate_definition(def_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
+def activate_definition(def_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("admin", "manage_workflow"))):
     """Make this version the one new submissions use. Requests that are already open keep the version they were submitted with."""
     d = db.get(models.WorkflowDefinition, def_id)
     if not d:
         raise HTTPException(404, "Workflow not found")
-    errors = wfengine.validate(d.definition, _final_role(db))
+    errors = wfengine.validate(d.definition, _final_role(db), _custom(db))
     if errors:
         raise HTTPException(422, {"message": "The workflow is not valid", "issues": errors})
     db.query(models.WorkflowDefinition).update({"is_active": False})
@@ -101,13 +105,13 @@ def activate_definition(def_id: int, db: Session = Depends(get_db), user: Curren
 
 
 @router.post("/workflows/seed-default", status_code=201)
-def seed_default(db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
+def seed_default(db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("admin", "manage_workflow"))):
     """Create the sample chain (manager -> HRBP + organisation structure in parallel -> final approval) and activate it."""
     import copy
 
     version = (db.query(func.max(models.WorkflowDefinition.version)).filter_by(name="Default").scalar() or 0) + 1
     defn = copy.deepcopy(wfengine.DEFAULT_DEFINITION)
-    errors = wfengine.validate(defn, _final_role(db))
+    errors = wfengine.validate(defn, _final_role(db), _custom(db))
     if errors:
         raise HTTPException(422, {"message": "The sample workflow does not fit the configured final approver", "issues": errors})
     db.query(models.WorkflowDefinition).update({"is_active": False})
@@ -119,7 +123,7 @@ def seed_default(db: Session = Depends(get_db), user: CurrentUser = Depends(requ
 
 
 @router.put("/workflows-engine")
-def set_engine(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
+def set_engine(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("admin", "manage_workflow"))):
     engine = payload.get("engine")
     if engine not in ("linear", "definitions"):
         raise HTTPException(422, "engine must be 'linear' or 'definitions'")
@@ -164,7 +168,7 @@ def my_workflow_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends
 
 
 @router.post("/workflows-deadlines")
-def process_deadlines(db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
+def process_deadlines(db: Session = Depends(get_db), user: CurrentUser = Depends(rbac.require("admin", "manage_workflow"))):
     result = wfengine.process_deadlines(db)
     db.commit()
     return result
