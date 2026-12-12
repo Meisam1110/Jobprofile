@@ -14,7 +14,7 @@ from .. import models, schemas
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
 from ..services import access, fa, translations
-from ..services import wfengine
+from ..services import periodic, wfengine
 from ..services import ai as ai_service
 from ..services import notifications as notif
 from ..services import workflow as wf
@@ -859,7 +859,7 @@ def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Sessio
     if target == "Published":
         profile.is_active = True
         profile.approved_date = models.utcnow()
-        profile.next_review_date = models.utcnow() + timedelta(days=30 * int(cfg.get("review_cycle_months", 24)))
+        profile.next_review_date = models.utcnow() + timedelta(days=30 * periodic.interval_months(db, profile)[0])
     db.flush()
     if target == "Published":
         snap = snapshot(db, profile, user.username, f"Published{(': ' + comment) if comment else ''}")
@@ -872,6 +872,8 @@ def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Sessio
             if ok:
                 approved[trow.language] = ok
         snap.snapshot = {**snap.snapshot, "_translations": approved}
+        if snap.effective_date <= models.utcnow():
+            periodic.notify_holders(db, profile, snap.version_no)
 
     title = profile.job_title
     if target in wf.all_stages(cfg):

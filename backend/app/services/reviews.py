@@ -50,9 +50,12 @@ def run_review_scan(db: Session) -> dict:
         expired += kind == "profile_expired"
     from . import wfengine
 
+    from . import periodic
+
     deadlines = wfengine.process_deadlines(db)
+    review = periodic.run(db)
     db.commit()
-    return {"review_due": due, "expired": expired, "checked": len(profiles), **deadlines}
+    return {"review_due": due, "expired": expired, "checked": len(profiles), **deadlines, **review}
 
 
 _started = False

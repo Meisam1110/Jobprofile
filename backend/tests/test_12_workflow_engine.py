@@ -16,7 +16,7 @@ def engine(client, users):
     assert client.post("/api/workflows/seed-default", headers=admin).status_code == 201
     assert client.put("/api/workflows-engine", json={"engine": "definitions", "return_in_flight_to_draft": True}, headers=admin).status_code == 200
     yield
-    client.put("/api/workflows-engine", json={"engine": "linear"}, headers=admin)
+    client.put("/api/workflows-engine", json={"engine": "linear", "return_in_flight_to_draft": True}, headers=admin)
 
 
 def mkuser(client, admin, name, role, employee_id=None):
@@ -57,7 +57,6 @@ def test_definitions_are_validated_versioned_and_previewed(client, users):
     assert prev["valid"] and [s["key"] for s in prev["steps"]] == ["manager", "hrbp", "structure", "final"]
     assert [s["stage"] for s in prev["steps"]] == [1, 2, 2, 3] and prev["steps"][1]["parallel"] and prev["steps"][3]["final"] and prev["steps"][3]["role"] == "oa"
     assert prev["steps"][0]["note"].startswith("no manager found")                  # nobody above the author: falls back to the role
-    assert client.put("/api/workflows-engine", json={"engine": "definitions", "return_in_flight_to_draft": True}, headers=admin).status_code in (200, 409)
 
 
 def test_full_run_with_parallel_steps_binding_signature_and_no_self_approval(client, users, engine):
@@ -161,7 +160,7 @@ def test_quorum_conditions_user_steps_and_delegation(client, users):
         act(client, hr, q["id"], "submit"), act(client, a, q["id"], "approve"), act(client, b, q["id"], "approve")
         assert [x["step"] for x in tasks(client, hr, q["id"]) if x["status"] == "pending"] == ["Only grade 4"]
     finally:
-        client.put("/api/workflows-engine", json={"engine": "linear"}, headers=admin)
+        client.put("/api/workflows-engine", json={"engine": "linear", "return_in_flight_to_draft": True}, headers=admin)
 
 
 def test_open_requests_keep_their_workflow_version_deadlines_remind_and_escalate_once(client, users):
@@ -207,4 +206,4 @@ def test_open_requests_keep_their_workflow_version_deadlines_remind_and_escalate
         assert esc["escalated"] >= 1 and client.post("/api/workflows-deadlines", headers=admin).json()["escalated"] == 0
         assert any("Overdue" in n["message"] for n in client.get("/api/notifications", headers=oa).json())
     finally:
-        client.put("/api/workflows-engine", json={"engine": "linear"}, headers=admin)
+        client.put("/api/workflows-engine", json={"engine": "linear", "return_in_flight_to_draft": True}, headers=admin)

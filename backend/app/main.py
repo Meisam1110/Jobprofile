@@ -13,7 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .config import settings
 from .database import SessionLocal, migrate
-from .routers import admin, ai, auth, importexport, inbox, insights, library, org, profiles, reports, search, workflows
+from .routers import admin, ai, auth, importexport, inbox, insights, library, org, periodic, profiles, reports, search, workflows
 from .security import get_secret
 from .services import reviews
 from . import models
@@ -57,7 +57,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
-for module in (auth, profiles, search, insights, inbox, org, importexport, reports, admin, ai, library, workflows):
+for module in (auth, profiles, search, insights, inbox, org, importexport, reports, admin, ai, library, workflows, periodic):
     app.include_router(module.router)
 
 

@@ -15,7 +15,7 @@ from .. import models
 from ..config import settings
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
-from ..services import access, talent
+from ..services import access, periodic, talent
 from ..services.importer import clean, norm_header, parse_date
 from ..services.versioning import audit
 
@@ -771,4 +771,9 @@ def my_profile(db: Session = Depends(get_db), user: CurrentUser = Depends(get_cu
         if profile and snap:
             items.append({"assignment_id": None, "is_primary": True, "start_date": emp.hire_date, "end_date": None, "position": {"code": "", "title": emp.job_title},
                           "profile": published_view(db, profile, snap), "note": "legacy_link"})
+    ack_on = periodic.settings_of(db)["ack_enabled"]
+    for it in items:
+        pv = it["profile"]
+        if pv:
+            it["ack"] = {"required": ack_on, "done": bool(db.query(models.ProfileAck.id).filter_by(profile_id=pv["id"], version_no=pv["version_no"], username=user.username).first())}
     return {"linked": True, "items": items}
