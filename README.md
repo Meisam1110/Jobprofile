@@ -59,10 +59,11 @@ library are bundled; no internet needed. See `packaging/windows/README.txt`.
 | Notifications | In-app inbox, optional SMTP e-mail, webhooks (Microsoft Teams-compatible JSON) |
 | Security | First-run admin setup (no default accounts), PBKDF2 passwords, expiring signed tokens, login throttling, read-only **API keys**, **Active Directory (LDAP) sign-in** with group-to-role mapping, optional **OIDC / Microsoft Entra ID** sign-in, audit log of every change |
 | Teamwork at scale | Many people edit the **same profile at the same time**: changes are merged automatically, real conflicts are resolved in a dialog; PostgreSQL + multiple server processes for hundreds of users (Docker compose included); final approval reserved for the **OA specialist** |
+| Governance (v4) | Record-level access by assignment/reporting tree/HRBP units; **configurable versioned workflow engine** (parallel steps, quorum, deadlines, delegation); **periodic review** policies and campaigns; **competency library** (codes, levels, behavioral indicators, lifecycle); **per-section translations** with review status and glossary; **validated AI suggestions**; **bulk import** FA/EN/Job ID with column mapping and error report; **IFS** mock adapter + idempotent sync (read-only); effective-dated org tree; scoped key indicators |
 | Administration | Users & roles, taxonomy (grades, families, competencies with merge, skills), custom fields, workflow, evaluation scale, integrations, backup / restore, audit log, branding, **Remove all data** |
 | AI | Works offline in *corpus mode* (recommendations mined from your own profiles); set `JPMS_ANTHROPIC_API_KEY` for generative drafting, rewriting, JD conversion and translation |
 
-Roles: **employee < manager < HR < OA specialist < admin**. The OA specialist gives the **final approval**; the UI hides what a role cannot do and the API enforces it.
+Roles: **employee/auditor < manager < HRBP < HR < OA specialist < admin**, plus custom roles with scoped permissions. The OA specialist gives the **final approval**; the UI hides what a role cannot do and the API enforces it.
 
 > **Spec v4 (Persian master spec):** see `docs/12-v4-spec-plan-and-coverage.md` for the plan, technical assumptions and an honest
 > coverage table (what is done and tested, what is partial, what is not started).
@@ -77,7 +78,7 @@ Roles: **employee < manager < HR < OA specialist < admin**. The OA specialist gi
 | `DATABASE_URL` | default SQLite file; set a PostgreSQL URL for many users (`postgresql+psycopg2://...`) |
 | `LDAP_URL`, `LDAP_DOMAIN`, `LDAP_BASE_DN`, `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD`, `LDAP_GROUP_MAP`, `LDAP_DEFAULT_ROLE`, … | Active Directory sign-in (see `docs/09-installation-guide.md`) |
 | `AUTH_SECRET` | token-signing secret (generated and persisted automatically if unset) |
-| `TOKEN_HOURS` | session lifetime (default 12) |
+| `IFS_*` (via Administration → IFS) | IFS adapter settings; HTTP mode refuses to call until the API contract is confirmed |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | optional generative AI |
 | `SMTP_HOST/PORT/USER/PASSWORD/FROM/TLS` | optional e-mail notifications |
 | `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_ROLE_CLAIM`, `OIDC_ROLE_MAP` | optional Entra ID / OIDC sign-in (accepts bearer tokens from the IdP; the IdP is the source of truth for role) |
