@@ -73,6 +73,13 @@ class Settings(BaseSettings):
     db_pool_size: int = 10  # PostgreSQL connections kept per worker process
     db_max_overflow: int = 20
 
+    # IFS (ERP): organisation units, positions, employees and assignments are read FROM IFS. Until the API contract is confirmed the adapter is a mock.
+    ifs_adapter: str = "mock"  # mock | http
+    ifs_base_url: str = ""
+    ifs_token: str = ""  # secret: environment / secret store only
+    ifs_contract_confirmed: bool = False  # set true only after the real endpoints / fields were agreed and verified
+    ifs_write_enabled: bool = False  # sending data back to IFS needs an explicit contract and permission; not implemented
+
     scan_interval_hours: int = 24  # background review-due / expiry scan
     max_upload_mb: int = 50
 

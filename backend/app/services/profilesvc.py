@@ -224,8 +224,13 @@ def completeness(db: Session, p: models.JobProfile) -> dict:
     pct = [r.pct_time for r in p.responsibilities if r.pct_time is not None]
     if pct and abs(sum(pct) - 100) > 1:
         warnings.append(f"Responsibility time shares add up to {sum(pct):g}%, not 100%")
+    now = models.utcnow()
     for d in db.query(models.CustomFieldDef).filter_by(required=True).all():
-        if (p.custom_fields or {}).get(d.name) in (None, ""):
+        if d.family_ids and p.job_family_id not in d.family_ids:
+            continue  # the field does not apply to this job family
+        # a field that became required later applies from the job's next review (or for a job that was never published), not retroactively
+        applies = (d.required_since is None or p.approved_date is None or (p.next_review_date is not None and p.next_review_date <= now) or p.approved_date >= d.required_since)
+        if applies and (p.custom_fields or {}).get(d.name) in (None, ""):
             blocking.append(f"Required field '{d.label}' is empty")
     return {"blocking": blocking, "warnings": warnings, "ok": not blocking}
 
@@ -254,3 +259,20 @@ def diff_snapshots(a: dict, b: dict) -> dict:
             "changed": changed,
         }
     return {"fields": fields, "lists": lists}
+
+
+def mask_custom_fields(db: Session, role: str, values: dict) -> dict:
+    """Hide custom field values from people below the field's 'view' role."""
+    from ..security import ROLE_RANK
+
+    hidden = {d.name for d in db.query(models.CustomFieldDef).all() if ROLE_RANK.get(role, -1) < ROLE_RANK.get(d.view_role, 0)}
+    return {k: v for k, v in (values or {}).items() if k not in hidden}
+
+
+def check_custom_field_edit(db: Session, role: str, before: dict, after: dict) -> None:
+    """Changing a field's value needs its 'edit' role."""
+    from ..security import ROLE_RANK
+
+    for d in db.query(models.CustomFieldDef).all():
+        if (before or {}).get(d.name) != (after or {}).get(d.name) and ROLE_RANK.get(role, -1) < ROLE_RANK.get(d.edit_role, 0):
+            raise HTTPException(403, f"Changing '{d.label}' requires the '{d.edit_role}' role")

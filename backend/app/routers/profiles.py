@@ -22,11 +22,13 @@ from ..services.profilesvc import (
     SCALAR_FIELDS,
     TEXT_FIELDS,
     apply_children,
+    check_custom_field_edit,
     apply_scalars,
     completeness,
     diff_snapshots,
     ensure_unique_job_code,
     generate_job_code,
+    mask_custom_fields,
     resolve_taxonomy,
     serialize_profile,
     validate_custom_fields,
@@ -129,8 +131,9 @@ def summary_from_snapshot(db: Session, profile: models.JobProfile, snap: models.
         division=division, department=department)
 
 
-def published_view(db: Session, profile: models.JobProfile, snap: models.ProfileVersion) -> dict:
+def published_view(db: Session, profile: models.JobProfile, snap: models.ProfileVersion, user_role: str = "employee") -> dict:
     content = {k: v for k, v in snap.snapshot.items() if k != "_translations"}
+    content["custom_fields"] = mask_custom_fields(db, user_role, content.get("custom_fields") or {})
     return {"id": profile.id, "version_no": snap.version_no, "effective_date": snap.effective_date, "published_by": snap.published_by,
             "status": "Published", "content": content, "translations": snap.snapshot.get("_translations", {}),
             "pending_versions": [{"version_no": v.version_no, "effective_date": v.effective_date}
@@ -279,7 +282,9 @@ def create_profile(
 def get_profile(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     profile = load_profile(db, profile_id)
     require_working(db, user, profile)
-    return detail(profile)
+    out = detail(profile)
+    out.custom_fields = mask_custom_fields(db, user.role, out.custom_fields)
+    return out
 
 
 @router.get("/{profile_id}/published")
@@ -289,7 +294,7 @@ def get_published(profile_id: int, db: Session = Depends(get_db), user: CurrentU
     snap = access.can_view_published(db, user, profile_id)
     if snap is None:
         raise HTTPException(404, "Job profile not found")  # same answer for 'does not exist' and 'not yours' (no information leak)
-    return published_view(db, profile, snap)
+    return published_view(db, profile, snap, user.role)
 
 
 @router.get("/{profile_id}/validate", dependencies=[Depends(guard_working)])
@@ -350,6 +355,7 @@ def update_profile(
     apply_scalars(profile, data)
     if data.job_code:
         profile.job_code = data.job_code
+    check_custom_field_edit(db, user.role, before.get("custom_fields") or {}, data.custom_fields)
     profile.custom_fields = validate_custom_fields(db, data.custom_fields)
     resolve_taxonomy(db, profile, data)
     apply_children(db, profile, data)

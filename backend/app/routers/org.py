@@ -16,6 +16,7 @@ from ..config import settings
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
 from ..services import access, periodic, talent
+from ..services import notifications as notif
 from ..services.importer import clean, norm_header, parse_date
 from ..services.versioning import audit
 
@@ -28,8 +29,9 @@ def _like(term: str) -> str:
 
 # --------------------------------------------------------------- org units
 @router.get("/org/tree")
-def org_tree(db: Session = Depends(get_db)):
-    """Org chart: nested units with profile / headcount / position / vacancy counts."""
+def org_tree(at: str = "", db: Session = Depends(get_db)):
+    """Org chart: nested units with profile / headcount / position / vacancy counts. ``at`` (a date) shows the structure as it was / will be then."""
+    when = _parse_dt(at, "at") if at else models.utcnow()
     JP, E, P = models.JobProfile, models.Employee, models.Position
     profiles = {}
     for col in (JP.division_id, JP.department_id):
@@ -38,8 +40,9 @@ def org_tree(db: Session = Depends(get_db)):
     employees = dict(db.query(E.org_unit_id, func.count()).filter(E.org_unit_id.isnot(None), E.status == "active").group_by(E.org_unit_id).all())
     positions = dict(db.query(P.org_unit_id, func.count()).filter(P.org_unit_id.isnot(None)).group_by(P.org_unit_id).all())
     vacancies = dict(db.query(P.org_unit_id, func.count()).filter(P.org_unit_id.isnot(None), P.is_vacant.is_(True)).group_by(P.org_unit_id).all())
-    units = db.query(models.OrgUnit).order_by(models.OrgUnit.name).all()
-    nodes = {u.id: {"id": u.id, "name": u.name, "code": u.code, "unit_type": u.unit_type, "parent_id": u.parent_id,
+    units = [u for u in db.query(models.OrgUnit).order_by(models.OrgUnit.name).all()
+             if (u.valid_from is None or u.valid_from <= when) and (u.valid_to is None or u.valid_to >= when)]
+    nodes = {u.id: {"id": u.id, "name": u.name, "code": u.code, "unit_type": u.unit_type, "parent_id": u.parent_id, "valid_from": u.valid_from, "valid_to": u.valid_to,
                     "profiles": profiles.get(u.id, 0), "employees": employees.get(u.id, 0), "positions": positions.get(u.id, 0),
                     "vacancies": vacancies.get(u.id, 0), "children": []} for u in units}
     roots = []
@@ -47,6 +50,15 @@ def org_tree(db: Session = Depends(get_db)):
         parent = nodes.get(node["parent_id"])
         (parent["children"] if parent else roots).append(node)
     return roots
+
+
+def _deactivate_check(db: Session, unit: models.OrgUnit) -> None:
+    """A unit can only be closed when nobody and nothing still belongs to it (move them first)."""
+    people = db.query(models.Employee).filter_by(org_unit_id=unit.id, status="active").count()
+    positions = db.query(models.Position).filter(models.Position.org_unit_id == unit.id, models.Position.status != "frozen").count()
+    children = db.query(models.OrgUnit).filter(models.OrgUnit.parent_id == unit.id, (models.OrgUnit.valid_to.is_(None)) | (models.OrgUnit.valid_to > models.utcnow())).count()
+    if people or positions or children:
+        raise HTTPException(409, f"The unit still has {people} employee(s), {positions} position(s) and {children} active sub-unit(s): move them first")
 
 
 @router.post("/org/units", status_code=201)
@@ -88,6 +100,15 @@ def update_unit(unit_id: int, payload: dict = Body(...), db: Session = Depends(g
                 raise HTTPException(422, "A unit cannot be placed under itself")
             cursor = getattr(db.get(models.OrgUnit, cursor), "parent_id", None)
         unit.parent_id = parent_id
+    if "valid_from" in payload:
+        unit.valid_from = _parse_dt(payload["valid_from"], "valid_from")
+    if "valid_to" in payload:
+        end = _parse_dt(payload["valid_to"], "valid_to")
+        if end is not None and end <= models.utcnow():
+            _deactivate_check(db, unit)  # closing a unit with people in it is refused
+        unit.valid_to = end
+    if unit.valid_from and unit.valid_to and unit.valid_to < unit.valid_from:
+        raise HTTPException(422, "valid_to is before valid_from")
     audit(db, user.username, "update_org_unit", "org_unit", unit_id)
     db.commit()
     return {"ok": True}
@@ -230,6 +251,15 @@ def list_employees(q: str = "", org_unit_id: int | None = None, profile_id: int 
     return {"total": total, "page": page, "page_size": page_size, "items": [employee_out(e) for e in rows]}
 
 
+def access_review_hook(db: Session, emp: models.Employee, what: str, actor: str) -> None:
+    """A move / new manager changes what the person's role scope covers: record it and ask an administrator to review their access."""
+    audit(db, actor, "employee_move", "employee", emp.employee_no, {"change": what})
+    for u in db.query(models.User).filter_by(employee_id=emp.id).all():
+        scoped = db.query(models.UserScope).filter_by(user_id=u.id).first() or db.query(models.UserRole).filter_by(user_id=u.id).first() or u.role != "employee"
+        if scoped:
+            notif.notify_role(db, "admin", "access_review", f"Review the access of {u.username}: {emp.full_name} changed ({what})", None)
+
+
 def _apply_employee(db: Session, emp: models.Employee, p: dict) -> None:
     for field in ("full_name", "email", "job_title", "status"):
         if field in p and p[field] is not None:
@@ -285,7 +315,11 @@ def update_employee(employee_id: int, payload: dict = Body(...), db: Session = D
     emp = db.get(models.Employee, employee_id)
     if not emp:
         raise HTTPException(404, "Employee not found")
+    before = (emp.org_unit_id, emp.manager_id, emp.status)
     _apply_employee(db, emp, payload)
+    if before != (emp.org_unit_id, emp.manager_id, emp.status):
+        what = ", ".join(n for n, a, b in (("org unit", before[0], emp.org_unit_id), ("manager", before[1], emp.manager_id), ("status", before[2], emp.status)) if a != b)
+        access_review_hook(db, emp, what, user.username)
     audit(db, user.username, "update_employee", "employee", employee_id)
     db.commit()
     return employee_out(emp)
@@ -762,7 +796,7 @@ def my_profile(db: Session = Depends(get_db), user: CurrentUser = Depends(get_cu
         if profile:
             seen.add(profile.id)
         items.append({"assignment_id": a.id, "is_primary": a.is_primary, "start_date": a.start_date, "end_date": a.end_date,
-                      "position": {"code": pos.position_code, "title": pos.title}, "profile": published_view(db, profile, snap) if (profile and snap) else None,
+                      "position": {"code": pos.position_code, "title": pos.title}, "profile": published_view(db, profile, snap, user.role) if (profile and snap) else None,
                       "note": "" if snap else ("no_profile" if not profile else "not_published")})
     emp = db.get(models.Employee, user.employee_id)
     if emp and emp.profile_id and emp.profile_id not in seen:  # legacy link without an assignment record
@@ -770,7 +804,7 @@ def my_profile(db: Session = Depends(get_db), user: CurrentUser = Depends(get_cu
         snap = access.current_published_version(db, emp.profile_id)
         if profile and snap:
             items.append({"assignment_id": None, "is_primary": True, "start_date": emp.hire_date, "end_date": None, "position": {"code": "", "title": emp.job_title},
-                          "profile": published_view(db, profile, snap), "note": "legacy_link"})
+                          "profile": published_view(db, profile, snap, user.role), "note": "legacy_link"})
     ack_on = periodic.settings_of(db)["ack_enabled"]
     for it in items:
         pv = it["profile"]

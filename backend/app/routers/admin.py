@@ -51,7 +51,8 @@ def taxonomy(db: Session = Depends(get_db)):
         "statuses": wf.all_states(cfg),
         "competency_types": COMP_TYPES,
         "competency_levels": COMP_LEVELS,
-        "custom_fields": [{"id": c.id, "name": c.name, "label": c.label, "field_type": c.field_type, "options": c.options, "required": c.required}
+        "custom_fields": [{"id": c.id, "name": c.name, "label": c.label, "field_type": c.field_type, "options": c.options, "required": c.required,
+                          "label_en": c.label_en, "help_fa": c.help_fa, "help_en": c.help_en, "family_ids": c.family_ids or [], "view_role": c.view_role, "edit_role": c.edit_role}
                           for c in db.query(models.CustomFieldDef).order_by(models.CustomFieldDef.sort_order, models.CustomFieldDef.id)],
         "workflow_stages": [s for s in cfg["stages"]],
     }
@@ -280,6 +281,25 @@ def delete_skill(skill_id: int, db: Session = Depends(get_db), user: CurrentUser
 
 
 # ------------------------------------------------------------ custom fields
+def _field_extras(db: Session, payload: dict) -> dict:
+    """Persian / English labels and help, the job families it applies to, who sees it and who edits it."""
+    out: dict = {}
+    for k in ("label_en", "help_fa", "help_en"):
+        if k in payload:
+            out[k] = str(payload[k] or "")[:255]
+    if "family_ids" in payload:
+        ids = [int(i) for i in (payload["family_ids"] or [])]
+        if ids and db.query(models.JobFamily).filter(models.JobFamily.id.in_(ids)).count() != len(set(ids)):
+            raise HTTPException(422, "Unknown job family in family_ids")
+        out["family_ids"] = ids
+    for k in ("view_role", "edit_role"):
+        if k in payload:
+            if payload[k] not in ROLES:
+                raise HTTPException(422, f"{k} must be one of {', '.join(ROLES)}")
+            out[k] = payload[k]
+    return out
+
+
 @router.post("/admin/custom-fields", status_code=201)
 def create_custom_field(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
     import re
@@ -295,8 +315,10 @@ def create_custom_field(payload: dict = Body(...), db: Session = Depends(get_db)
         raise HTTPException(422, "A select field needs at least one option")
     if db.query(models.CustomFieldDef).filter_by(name=name).first():
         raise HTTPException(409, "A field with that key already exists")
+    extra = _field_extras(db, payload)
     db.add(models.CustomFieldDef(name=name, label=label, field_type=ftype, options=list(payload.get("options") or []),
-                                 required=bool(payload.get("required")), sort_order=int(payload.get("sort_order") or 0)))
+                                 required=bool(payload.get("required")), sort_order=int(payload.get("sort_order") or 0),
+                                 required_since=models.utcnow() if payload.get("required") else None, **extra))
     audit(db, user.username, "create_custom_field", "custom_field", name)
     db.commit()
     return {"name": name}
@@ -307,9 +329,13 @@ def update_custom_field(field_id: int, payload: dict = Body(...), db: Session = 
     d = db.get(models.CustomFieldDef, field_id)
     if not d:
         raise HTTPException(404, "Field not found")
+    if "required" in payload and bool(payload["required"]) and not d.required:
+        d.required_since = models.utcnow()  # becoming required applies from each job's next review, not retroactively to published versions
     for field in ("label", "required", "sort_order"):
         if field in payload:
             setattr(d, field, payload[field])
+    for k, v in _field_extras(db, payload).items():
+        setattr(d, k, v)
     if "options" in payload:
         d.options = list(payload["options"] or [])
     audit(db, user.username, "update_custom_field", "custom_field", d.name)

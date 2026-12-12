@@ -54,8 +54,11 @@ def run_review_scan(db: Session) -> dict:
 
     deadlines = wfengine.process_deadlines(db)
     review = periodic.run(db)
+    from . import ifs as ifs_service
+
+    sync = ifs_service.scheduled(db)
     db.commit()
-    return {"review_due": due, "expired": expired, "checked": len(profiles), **deadlines, **review}
+    return {"review_due": due, "expired": expired, "checked": len(profiles), **deadlines, **review, **sync}
 
 
 _started = False
