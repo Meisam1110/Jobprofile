@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, selectinload
 from .. import models
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role
-from ..services import talent
+from ..services import access, talent
 from ..services.settingsvc import get_setting
 from ..services.similarity import INDEX, find_duplicates
 
@@ -79,7 +79,8 @@ def dashboard_data(db: Session) -> dict:
 
 
 @router.get("/analytics/dashboard")
-def dashboard(db: Session = Depends(get_db)):
+def dashboard(db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hrbp"))):
+    """Organisation-wide counts: HR business partners and above (a scoped manager dashboard follows in a later phase)."""
     return dashboard_data(db)
 
 
@@ -89,7 +90,7 @@ def duplicates(db: Session = Depends(get_db), threshold: float = Query(0.82, ge=
 
 
 @router.get("/analytics/heatmap")
-def heatmap(db: Session = Depends(get_db)):
+def heatmap(db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hrbp"))):
     """Job family x grade counts for the coverage heat map."""
     rows = (db.query(models.JobFamily.name, models.Grade.code, func.count())
             .join(models.JobProfile, models.JobProfile.job_family_id == models.JobFamily.id)
@@ -110,7 +111,11 @@ COMPARE_FIELDS = ["job_title", "job_code", "location", "reports_to", "direct_rep
 
 
 @router.get("/compare")
-def compare(a: int, b: int, db: Session = Depends(get_db)):
+def compare(a: int, b: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    for pid in (a, b):  # comparing works on working copies, so it needs draft access to both
+        prof = db.get(models.JobProfile, pid)
+        if prof is not None and not access.can_view_working(db, user, prof):
+            raise HTTPException(403, {"code": "use_published", "message": "You may only see the published version of this profile."})
     load = lambda i: (db.query(models.JobProfile).options(
         selectinload(models.JobProfile.profile_competencies).joinedload(models.ProfileCompetency.competency),
         selectinload(models.JobProfile.profile_skills).joinedload(models.ProfileSkill.skill),

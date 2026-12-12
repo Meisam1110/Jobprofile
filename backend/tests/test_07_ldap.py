@@ -39,7 +39,7 @@ def directory(monkeypatch):
     monkeypatch.setitem(ldapauth._SERVERS, URL, server)
     for key, value in {"ldap_url": URL, "ldap_domain": "corp.local", "ldap_base_dn": BASE, "ldap_bind_dn": f"CN=svc,OU=Service,{BASE}",
                        "ldap_bind_password": "svc-pass", "ldap_default_role": "employee",
-                       "ldap_group_map": json.dumps({"JPMS-OA": "oa", f"CN=JPMS-HR,OU=Groups,{BASE}": "hr"})}.items():
+                       "ldap_allow_unmapped": True, "ldap_group_map": json.dumps({"JPMS-OA": "oa", f"CN=JPMS-HR,OU=Groups,{BASE}": "hr"})}.items():
         monkeypatch.setattr(settings, key, value)
     return boot
 
@@ -136,3 +136,66 @@ def test_admin_can_test_the_directory_connection(client, users, directory):
     assert missing["ok"] and "No unique user" in missing["message"]
     info = client.get("/api/admin/system", headers=admin).json()
     assert info["ldap_enabled"] and info["ldap_group_mappings"] == 2
+
+
+def test_unmapped_directory_users_are_refused_by_default_and_mapping_uses_the_stable_id(client, users, directory, monkeypatch):
+    from app.config import settings
+
+    admin = users["admin"]
+    monkeypatch.setattr(settings, "ldap_allow_unmapped", False)             # the secure default: only mapped users may sign in
+    dn, attrs = _person("new.user", "Nina Newcomer", [f"CN=JPMS-HR,OU=Groups,{BASE}"])
+    directory.strategy.add_entry(dn, attrs)
+    assert login(client, "new.user", "Dom@in-Pass1").status_code == 401     # authenticated by the domain, but nobody mapped this account
+    # an administrator maps the directory identity beforehand (no local password), using the stable organisation id
+    monkeypatch.setattr(settings, "ldap_id_attr", "employeeID")
+    dn, attrs = _person("renamed.old", "Rita Renamed", [f"CN=JPMS-HR,OU=Groups,{BASE}"], employee_id="E-900")
+    directory.strategy.add_entry(dn, attrs)
+    made = client.post("/api/users", json={"username": "rita.legacy", "full_name": "Rita", "role": "employee", "auth_source": "ldap", "external_id": "E-900"}, headers=admin)
+    assert made.status_code == 201 and made.json()["auth_source"] == "ldap"
+    assert client.post("/api/users", json={"username": "rita.twin", "role": "employee", "auth_source": "ldap", "external_id": "E-900"}, headers=admin).status_code == 409
+    r = login(client, "renamed.old", "Dom@in-Pass1")                         # the directory user name differs from the mapped one ...
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "renamed.old" and r.json()["user"]["role"] == "hr"      # ... same account (renamed), role from groups
+    assert [u["username"] for u in client.get("/api/users", headers=admin).json() if u["external_id"] == "E-900"] == ["renamed.old"]   # never a second account
+    assert login(client, "renamed.old", "Dom@in-Pass1").status_code == 200
+    # a user mapped only by user name (no stable id yet) is accepted and gets the id recorded
+    client.post("/api/users", json={"username": "plain.user2", "role": "employee", "auth_source": "ldap"}, headers=admin)
+    dn, attrs = _person("plain.user2", "Pia Plain", [], employee_id="E-901")
+    directory.strategy.add_entry(dn, attrs)
+    assert login(client, "plain.user2", "Dom@in-Pass1").status_code == 200
+    assert [u["external_id"] for u in client.get("/api/users", headers=admin).json() if u["username"] == "plain.user2"] == ["E-901"]
+
+
+def test_captcha_is_required_and_validated_on_the_server(client, users, monkeypatch):
+    import base64
+
+    from app.config import settings
+
+    assert client.get("/api/auth/status").json()["captcha_enabled"] is False        # the test suite runs without it
+    monkeypatch.setattr(settings, "captcha_enabled", True)
+    assert client.get("/api/auth/status").json()["captcha_enabled"] is True
+    body = lambda ch, answer: {"username": "boss", "password": PASSWORD, "captcha_id": ch["id"] if ch else "", "captcha_answer": answer}
+    ch = client.get("/api/auth/captcha").json()
+    assert ch["image"].startswith("data:image/png;base64,") and base64.b64decode(ch["image"].split(",")[1])[:4] == b"\x89PNG"
+    assert client.post("/api/auth/login", json=body(None, "")).status_code == 400                          # no challenge at all
+    bad = client.post("/api/auth/login", json=body(ch, "WRONG"))
+    assert bad.status_code == 400 and bad.json()["detail"]["code"] == "captcha_invalid"
+    forged = dict(ch, id=ch["id"].rsplit(".", 1)[0] + ".deadbeef" * 4)
+    assert client.post("/api/auth/login", json=body(forged, "AAAAA")).status_code == 400
+    # the wrong, correct-looking guess used up the challenge: a challenge allows ONE attempt
+    assert client.post("/api/auth/login", json=body(ch, "WRONG2")).status_code == 400
+
+
+def test_captcha_accepts_the_right_answer_exactly_once(client, users, monkeypatch):
+    from app.config import settings
+    from app.services import captcha as cap
+
+    monkeypatch.setattr(settings, "captcha_enabled", True)
+    monkeypatch.setattr(cap.secrets, "choice", lambda alphabet: "A")           # the answer is "AAAAA" in this test
+    attempt = lambda ch, ans: client.post("/api/auth/login", json={"username": "boss", "password": PASSWORD, "captcha_id": ch["id"], "captcha_answer": ans})
+    ch = client.get("/api/auth/captcha").json()
+    assert attempt(ch, "aaaaa").status_code == 200                               # case-insensitive
+    assert attempt(ch, "AAAAA").status_code == 400                               # a solved challenge cannot be replayed
+    monkeypatch.setattr(settings, "captcha_ttl_seconds", -5)
+    expired = client.get("/api/auth/captcha").json()
+    assert attempt(expired, "AAAAA").status_code == 400                          # expired

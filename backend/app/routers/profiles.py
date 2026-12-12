@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from .. import models, schemas
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
+from ..services import access
 from ..services import ai as ai_service
 from ..services import notifications as notif
 from ..services import workflow as wf
@@ -102,6 +103,79 @@ def _notify_owner(db: Session, profile: models.JobProfile, notif_type: str, mess
         notif.notify(db, [profile.created_by], notif_type, message, profile.id)
 
 
+# --------------------------------------------------------- record-level access
+def require_working(db: Session, user: CurrentUser, profile: models.JobProfile) -> None:
+    """Drafts, proposals and profiles in review are visible to HR and above, the author and the approvers of the current stage."""
+    if not access.can_view_working(db, user, profile):
+        raise HTTPException(403, {"code": "use_published", "message": "You may only see the published version of this profile."})
+
+
+def _lookup(db: Session, model, name):
+    return db.query(model).filter_by(name=name).first() if name else None
+
+
+def summary_from_snapshot(db: Session, profile: models.JobProfile, snap: models.ProfileVersion) -> schemas.ProfileSummary:
+    """Summary of the CURRENT PUBLISHED version (what people without draft access may see), never the working copy."""
+    d = snap.snapshot
+    grade = db.query(models.Grade).filter_by(code=d.get("grade_code")).first() if d.get("grade_code") else None
+    division = db.query(models.OrgUnit).filter_by(name=d.get("division"), unit_type="division").first() if d.get("division") else None
+    department = db.query(models.OrgUnit).filter_by(name=d.get("department"), unit_type="department").first() if d.get("department") else None
+    return schemas.ProfileSummary(
+        id=profile.id, job_title=d.get("job_title", ""), job_code=d.get("job_code", ""), location=d.get("location", ""),
+        reports_to=d.get("reports_to", ""), direct_reports=d.get("direct_reports") or 0, status="Published", is_active=profile.is_active,
+        is_template=False, version=snap.version_no, updated_at=snap.effective_date or snap.created_at, approved_date=snap.effective_date,
+        grade=grade, role_family=_lookup(db, models.RoleFamily, d.get("role_family")), job_family=_lookup(db, models.JobFamily, d.get("job_family")),
+        division=division, department=department)
+
+
+def published_view(db: Session, profile: models.JobProfile, snap: models.ProfileVersion) -> dict:
+    return {"id": profile.id, "version_no": snap.version_no, "effective_date": snap.effective_date, "published_by": snap.published_by,
+            "status": "Published", "content": snap.snapshot,
+            "pending_versions": [{"version_no": v.version_no, "effective_date": v.effective_date}
+                                 for v in access.pending_published_versions(db, profile.id)]}
+
+
+def guard_working(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)) -> None:
+    profile = db.get(models.JobProfile, profile_id)
+    if profile is None:
+        raise HTTPException(404, "Job profile not found")
+    require_working(db, user, profile)
+
+
+def guard_visible(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)) -> None:
+    """Working copy OR the current published version: enough to suggest a change."""
+    profile = db.get(models.JobProfile, profile_id)
+    if profile is None or not (access.can_view_working(db, user, profile) or access.can_view_published(db, user, profile_id)):
+        raise HTTPException(404, "Job profile not found")
+
+
+def _scoped_list(db, user, visible, q, status, grade, division, department, role_family, job_family, sort, desc, page, page_size) -> dict:
+    """Listing for people without draft access: filters, search and sorting run on the CURRENT PUBLISHED content,
+    never on the working copy (otherwise searching for an unapproved word would reveal it)."""
+    rows = db.query(models.JobProfile).options(*LIST_OPTIONS).filter(models.JobProfile.id.in_(visible or {-1}), models.JobProfile.is_active.is_(True)).all()
+    needle = (q or "").strip().lower()
+    out = []
+    for prof in rows:
+        snap = access.current_published_version(db, prof.id)
+        if snap is None:
+            continue
+        d = snap.snapshot
+        if status and status != "Published":
+            continue
+        if grade and d.get("grade_code") != grade or division and d.get("division") != division or department and d.get("department") != department:
+            continue
+        if role_family and d.get("role_family") != role_family or job_family and d.get("job_family") != job_family:
+            continue
+        if needle and not any(needle in str(d.get(f, "")).lower() for f in ("job_title", "job_code", "mission", "location", "reports_to")):
+            continue
+        out.append(summary_from_snapshot(db, prof, snap))
+    keys = {"job_title": lambda s: s.job_title.lower(), "job_code": lambda s: s.job_code, "updated_at": lambda s: s.updated_at, "version": lambda s: s.version,
+            "approved_date": lambda s: s.approved_date or s.updated_at, "status": lambda s: s.status, "grade": lambda s: s.grade.code if s.grade else ""}
+    out.sort(key=keys.get(sort, keys["job_title"]), reverse=desc)
+    total = len(out)
+    return {"total": total, "page": page, "page_size": page_size, "items": out[(page - 1) * page_size: page * page_size]}
+
+
 # ------------------------------------------------------------------- list
 @router.get("", response_model=schemas.PagedProfiles)
 def list_profiles(
@@ -120,7 +194,11 @@ def list_profiles(
     desc: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=200),
+    user: CurrentUser = Depends(get_current_user),
 ):
+    visible = access.visible_profile_ids(db, user)  # None = everything
+    if visible is not None:
+        return _scoped_list(db, user, visible, q, status, grade, division, department, role_family, job_family, sort, desc, page, page_size)
     query = db.query(models.JobProfile).options(*LIST_OPTIONS)
     if q:
         like = f"%{_escape_like(q)}%"
@@ -198,11 +276,23 @@ def create_profile(
 
 
 @router.get("/{profile_id}", response_model=schemas.ProfileDetail)
-def get_profile(profile_id: int, db: Session = Depends(get_db)):
-    return detail(load_profile(db, profile_id))
+def get_profile(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    profile = load_profile(db, profile_id)
+    require_working(db, user, profile)
+    return detail(profile)
 
 
-@router.get("/{profile_id}/validate")
+@router.get("/{profile_id}/published")
+def get_published(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """The current published version (read-only) - what employees, managers and HR business partners see."""
+    profile = load_profile(db, profile_id)
+    snap = access.can_view_published(db, user, profile_id)
+    if snap is None:
+        raise HTTPException(404, "Job profile not found")  # same answer for 'does not exist' and 'not yours' (no information leak)
+    return published_view(db, profile, snap)
+
+
+@router.get("/{profile_id}/validate", dependencies=[Depends(guard_working)])
 def validate_profile(profile_id: int, db: Session = Depends(get_db)):
     """Quality gate: what blocks submission and what is only a warning."""
     return completeness(db, load_profile(db, profile_id))
@@ -295,7 +385,7 @@ def update_profile(
     return out
 
 
-@router.post("/{profile_id}/duplicate", response_model=schemas.ProfileDetail, status_code=201)
+@router.post("/{profile_id}/duplicate", dependencies=[Depends(guard_working)], response_model=schemas.ProfileDetail, status_code=201)
 def duplicate_profile(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
     """Create a new Draft from an existing profile or template."""
     write_allowed(user)
@@ -379,7 +469,7 @@ def bulk_update(
 
 
 # ----------------------------------------------------------------- versions
-@router.get("/{profile_id}/versions", response_model=list[schemas.VersionOut])
+@router.get("/{profile_id}/versions", dependencies=[Depends(guard_working)], response_model=list[schemas.VersionOut])
 def list_versions(profile_id: int, db: Session = Depends(get_db)):
     load_profile(db, profile_id)
     return db.query(models.ProfileVersion).filter_by(profile_id=profile_id).order_by(models.ProfileVersion.version_no.desc()).all()
@@ -392,19 +482,19 @@ def _version(db: Session, profile_id: int, version_no: int) -> models.ProfileVer
     return version
 
 
-@router.get("/{profile_id}/versions/{version_no}")
+@router.get("/{profile_id}/versions/{version_no}", dependencies=[Depends(guard_working)])
 def get_version(profile_id: int, version_no: int, db: Session = Depends(get_db)):
     v = _version(db, profile_id, version_no)
     return {"version_no": v.version_no, "change_note": v.change_note, "changed_by": v.changed_by, "created_at": v.created_at, "snapshot": v.snapshot}
 
 
-@router.get("/{profile_id}/versions/{a}/diff/{b}")
+@router.get("/{profile_id}/versions/{a}/diff/{b}", dependencies=[Depends(guard_working)])
 def diff_versions(profile_id: int, a: int, b: int, db: Session = Depends(get_db)):
     """What changed between two versions (a = older, b = newer)."""
     return diff_snapshots(_version(db, profile_id, a).snapshot, _version(db, profile_id, b).snapshot)
 
 
-@router.post("/{profile_id}/versions/{version_no}/restore", response_model=schemas.ProfileDetail)
+@router.post("/{profile_id}/versions/{version_no}/restore", dependencies=[Depends(guard_working)], response_model=schemas.ProfileDetail)
 def restore_version(profile_id: int, version_no: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
     write_allowed(user)
     profile = load_profile(db, profile_id)
@@ -427,7 +517,7 @@ def restore_version(profile_id: int, version_no: int, db: Session = Depends(get_
 
 
 # -------------------------------------------------------------- career path
-@router.get("/{profile_id}/career-path", response_model=list[schemas.CareerPathEdge])
+@router.get("/{profile_id}/career-path", dependencies=[Depends(guard_working)], response_model=list[schemas.CareerPathEdge])
 def career_path(profile_id: int, db: Session = Depends(get_db)):
     load_profile(db, profile_id)
     edges = []
@@ -444,7 +534,7 @@ def career_path(profile_id: int, db: Session = Depends(get_db)):
     return edges
 
 
-@router.post("/{profile_id}/career-path", status_code=201)
+@router.post("/{profile_id}/career-path", dependencies=[Depends(guard_working)], status_code=201)
 def add_career_edge(profile_id: int, payload: schemas.CareerPathIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
     write_allowed(user)
     load_profile(db, profile_id)
@@ -473,14 +563,14 @@ def delete_career_edge(edge_id: int, db: Session = Depends(get_db), user: Curren
 
 
 # ------------------------------------------------------------- translations
-@router.get("/{profile_id}/translations")
+@router.get("/{profile_id}/translations", dependencies=[Depends(guard_working)])
 def list_translations(profile_id: int, db: Session = Depends(get_db)):
     load_profile(db, profile_id)
     return [{"language": t.language, "fields": t.fields, "updated_by": t.updated_by, "updated_at": t.updated_at}
             for t in db.query(models.ProfileTranslation).filter_by(profile_id=profile_id).order_by(models.ProfileTranslation.language)]
 
 
-@router.put("/{profile_id}/translations/{lang}")
+@router.put("/{profile_id}/translations/{lang}", dependencies=[Depends(guard_working)])
 def save_translation(profile_id: int, lang: str, payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
     write_allowed(user)
     profile = load_profile(db, profile_id)
@@ -500,7 +590,7 @@ def save_translation(profile_id: int, lang: str, payload: dict = Body(...), db: 
     return {"language": lang, "fields": fields}
 
 
-@router.delete("/{profile_id}/translations/{lang}", status_code=204)
+@router.delete("/{profile_id}/translations/{lang}", dependencies=[Depends(guard_working)], status_code=204)
 def delete_translation(profile_id: int, lang: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
     write_allowed(user)
     row = db.query(models.ProfileTranslation).filter_by(profile_id=profile_id, language=lang.lower()).first()
@@ -509,7 +599,7 @@ def delete_translation(profile_id: int, lang: str, db: Session = Depends(get_db)
         db.commit()
 
 
-@router.post("/{profile_id}/translations/{lang}/auto")
+@router.post("/{profile_id}/translations/{lang}/auto", dependencies=[Depends(guard_working)])
 def auto_translate(profile_id: int, lang: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
     """AI translation of every non-empty text field (needs the generative provider)."""
     write_allowed(user)
@@ -531,12 +621,12 @@ def auto_translate(profile_id: int, lang: str, db: Session = Depends(get_db), us
 
 
 # ----------------------------------------------------------- change requests
-@router.get("/{profile_id}/change-requests", response_model=list[schemas.ChangeRequestOut])
+@router.get("/{profile_id}/change-requests", dependencies=[Depends(guard_working)], response_model=list[schemas.ChangeRequestOut])
 def profile_change_requests(profile_id: int, db: Session = Depends(get_db)):
     return db.query(models.ChangeRequest).filter_by(profile_id=profile_id).order_by(models.ChangeRequest.id.desc()).all()
 
 
-@router.post("/{profile_id}/change-requests", response_model=schemas.ChangeRequestOut, status_code=201)
+@router.post("/{profile_id}/change-requests", dependencies=[Depends(guard_visible)], response_model=schemas.ChangeRequestOut, status_code=201)
 def suggest_change(profile_id: int, payload: schemas.ChangeRequestIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Any signed-in user can suggest a change; HR triages it."""
     write_allowed(user)
@@ -552,13 +642,13 @@ def suggest_change(profile_id: int, payload: schemas.ChangeRequestIn, db: Sessio
 
 
 # ------------------------------------------------------------- job evaluation
-@router.get("/{profile_id}/evaluation")
+@router.get("/{profile_id}/evaluation", dependencies=[Depends(guard_working)])
 def get_evaluation(profile_id: int, db: Session = Depends(get_db)):
     profile = load_profile(db, profile_id)
     return {"scale": get_setting(db, "evaluation"), "evaluation": profile.evaluation or {}}
 
 
-@router.put("/{profile_id}/evaluation")
+@router.put("/{profile_id}/evaluation", dependencies=[Depends(guard_working)])
 def save_evaluation(profile_id: int, payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
     """Factor-based job evaluation: weighted score (1-5) -> suggested grade."""
     write_allowed(user)
@@ -619,13 +709,13 @@ def _others_editing(db: Session, profile_id: int, me: str) -> dict:
 
 
 # ----------------------------------------------------------------- workflow
-@router.get("/{profile_id}/workflow", response_model=list[schemas.WorkflowEventOut])
+@router.get("/{profile_id}/workflow", dependencies=[Depends(guard_working)], response_model=list[schemas.WorkflowEventOut])
 def workflow_history(profile_id: int, db: Session = Depends(get_db)):
     load_profile(db, profile_id)
     return db.query(models.WorkflowEvent).filter_by(profile_id=profile_id).order_by(models.WorkflowEvent.created_at.desc(), models.WorkflowEvent.id.desc()).all()
 
 
-@router.get("/{profile_id}/workflow/options")
+@router.get("/{profile_id}/workflow/options", dependencies=[Depends(guard_working)])
 def workflow_options(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Which actions the current user may take right now (drives the UI buttons)."""
     profile = load_profile(db, profile_id)
@@ -645,7 +735,7 @@ def workflow_options(profile_id: int, db: Session = Depends(get_db), user: Curre
             "final_approval_role": wf.final_role(cfg), "final_approval_strict": cfg.get("final_approval_strict", True)}
 
 
-@router.post("/{profile_id}/workflow", response_model=schemas.ProfileDetail)
+@router.post("/{profile_id}/workflow", dependencies=[Depends(guard_working)], response_model=schemas.ProfileDetail)
 def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     write_allowed(user)
     lock_profile(db, profile_id)
@@ -715,7 +805,10 @@ def workflow_action(profile_id: int, payload: schemas.WorkflowAction, db: Sessio
         profile.next_review_date = models.utcnow() + timedelta(days=30 * int(cfg.get("review_cycle_months", 24)))
     db.flush()
     if target == "Published":
-        snapshot(db, profile, user.username, f"Published{(': ' + comment) if comment else ''}")
+        snap = snapshot(db, profile, user.username, f"Published{(': ' + comment) if comment else ''}")
+        snap.is_published = True
+        snap.published_by = user.username
+        snap.effective_date = payload.effective_date or models.utcnow()
 
     title = profile.job_title
     if target in wf.all_stages(cfg):

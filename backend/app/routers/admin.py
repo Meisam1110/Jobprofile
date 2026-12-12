@@ -573,7 +573,7 @@ def reset_data(payload: dict = Body(...), db: Session = Depends(get_db), user: C
     if payload.get("confirm") != RESET_PHRASE:
         raise HTTPException(422, f"Type {RESET_PHRASE} to confirm")
     M = models
-    for model in (M.ProfilePresence, M.SuccessionEntry, M.Position, M.ChangeRequest, M.WorkflowEvent, M.ProfileVersion, M.Attachment, M.ProfileTranslation,
+    for model in (M.ProfilePresence, M.Assignment, M.SuccessionEntry, M.Position, M.ChangeRequest, M.WorkflowEvent, M.ProfileVersion, M.Attachment, M.ProfileTranslation,
                   M.LearningItem, M.Qualification, M.ProfileSkill, M.ProfileCompetency, M.ProfileKPI, M.Responsibility, M.CareerPath):
         db.query(model).delete()
     db.query(M.User).update({"employee_id": None})

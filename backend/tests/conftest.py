@@ -21,6 +21,7 @@ if _URL.startswith("postgresql"):
     _eng.dispose()
 os.environ["JPMS_DATABASE_URL"] = _URL or f"sqlite:///{_DB}"
 os.environ["JPMS_SCAN_INTERVAL_HOURS"] = "0"  # no background thread in tests
+os.environ["JPMS_CAPTCHA_ENABLED"] = "false"  # the CAPTCHA has its own tests; everything else signs in directly
 os.environ.pop("JPMS_ANTHROPIC_API_KEY", None)
 
 import pytest

@@ -20,7 +20,7 @@ from ..services.settingsvc import get_setting
 from .importexport import download
 from .insights import dashboard_data
 
-router = APIRouter(prefix="/api/reports", tags=["reports"], dependencies=[Depends(require_role("manager"))])
+router = APIRouter(prefix="/api/reports", tags=["reports"], dependencies=[Depends(require_role("hrbp"))])
 
 CATALOG = [
     ("job_families", "Job family report", "Profiles per job family with grade distribution and average competency count"),

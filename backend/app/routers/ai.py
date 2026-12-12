@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, write_allowed
+from ..services import access
 from ..services import ai as ai_service
 from ..services.similarity import INDEX
 from ..services.versioning import audit
@@ -22,12 +23,14 @@ def list_tasks():
 @router.post("", response_model=schemas.AIResponse)
 def run_ai(payload: schemas.AIRequest, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     write_allowed(user)
+    if not user.at_least("hr"):  # the corpus the AI works from is the whole library, drafts included
+        raise HTTPException(403, "AI assistance is available to HR authors")
     if payload.task not in ai_service.TASKS:
         raise HTTPException(400, f"Unknown task. Available: {', '.join(ai_service.TASKS)}")
     profile = None
     if payload.profile_id:
         profile = db.get(models.JobProfile, payload.profile_id)
-        if not profile:
+        if not profile or not access.can_view_working(db, user, profile):  # the AI only gets context the user may see
             raise HTTPException(404, "Job profile not found")
     if payload.task in {"find_successors", "match_employees", "capability_gap"} and not user.at_least("manager"):
         raise HTTPException(403, "Talent insights require role 'manager' or higher")
@@ -43,8 +46,9 @@ def run_ai(payload: schemas.AIRequest, db: Session = Depends(get_db), user: Curr
 
 
 @router.get("/similar/{profile_id}")
-def similar(profile_id: int, top: int = 10, db: Session = Depends(get_db)):
-    if not db.get(models.JobProfile, profile_id):
+def similar(profile_id: int, top: int = 10, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    prof = db.get(models.JobProfile, profile_id)
+    if not user.at_least("hr") or not prof or not access.can_view_working(db, user, prof):
         raise HTTPException(404, "Job profile not found")
     results = []
     for pid, score in INDEX.similar(db, profile_id=profile_id, top=top):

@@ -170,7 +170,7 @@ def test_workflow_options_reflect_role(client, users):
     p = new_profile(client, users["hr"], "Options Role")
     opts = lambda who: {a["action"] for a in client.get(f"/api/profiles/{p['id']}/workflow/options", headers=who).json()["actions"]}
     assert "submit" in opts(users["hr"]) and "archive" in opts(users["hr"])
-    assert opts(users["employee"]) == set()
+    assert client.get(f"/api/profiles/{p['id']}/workflow/options", headers=users["employee"]).status_code == 403   # a draft is invisible to employees
 
 
 def test_bulk_actions(client, users):
@@ -218,9 +218,25 @@ def test_translations(client, users):
     assert client.delete(f"/api/profiles/{p['id']}/translations/fa", headers=hr).status_code == 204
 
 
+def _employee_holding(client, users, profile, tag):
+    """A signed-in employee who holds a position whose job is `profile` (through an assignment)."""
+    from conftest import PASSWORD, _login
+
+    hr, admin = users["hr"], users["admin"]
+    e = client.post("/api/employees", json={"employee_no": f"{tag}-E", "full_name": f"{tag} employee", "job_title": "x"}, headers=hr).json()
+    pos = client.post("/api/positions", json={"position_code": f"{tag}-P", "title": "x", "profile_id": profile["id"]}, headers=hr).json()
+    assert client.post("/api/assignments", json={"employee_id": e["id"], "position_id": pos["id"]}, headers=hr).status_code == 201
+    assert client.post("/api/users", json={"username": f"{tag}_user", "full_name": f"{tag} user", "role": "employee", "password": PASSWORD, "employee_id": e["id"]}, headers=admin).status_code == 201
+    return _login(client, f"{tag}_user")
+
+
 def test_change_requests_flow(client, users):
-    hr, emp = users["hr"], users["employee"]
+    hr, admin = users["hr"], users["admin"]
     p = new_profile(client, hr, "Suggested Changes")
+    emp = _employee_holding(client, users, p, "cr")
+    # a draft is invisible: nobody without draft access can even suggest changes to it until it is published
+    assert client.post(f"/api/profiles/{p['id']}/change-requests", json={"section": "Experience", "proposed_text": "x"}, headers=emp).status_code == 404
+    publish(client, admin, p["id"])
     r = client.post(f"/api/profiles/{p['id']}/change-requests", json={"section": "Experience", "proposed_text": "Require 5 years", "rationale": "market"}, headers=emp)
     assert r.status_code == 201 and r.json()["status"] == "open"
     assert any(n["notif_type"] == "employee_request" for n in client.get("/api/notifications", headers=hr).json())

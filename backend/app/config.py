@@ -13,7 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="JPMS_", env_file=".env", extra="ignore")
 
-    app_name: str = "Job Profile Management System"
+    app_name: str = "Job Profile Management"
     database_url: str = f"sqlite:///{BASE_DIR / 'jobprofile.db'}"
     cors_origins: list[str] = ["*"]
     public_url: str = ""  # used for links in e-mails / webhooks, e.g. http://hr-server:8000
@@ -25,7 +25,9 @@ class Settings(BaseSettings):
 
     # Sessions. When empty a random secret is generated once and stored in the database.
     auth_secret: str = ""
-    token_hours: int = 12
+    token_hours: int = 8  # session length
+    captcha_enabled: bool = True  # sign-in needs a server-validated CAPTCHA
+    captcha_ttl_seconds: int = 180
 
     # Optional SSO: validate Microsoft Entra ID / any OIDC access tokens as bearer tokens.
     oidc_issuer: str = ""  # e.g. https://login.microsoftonline.com/<tenant-id>/v2.0
@@ -47,6 +49,8 @@ class Settings(BaseSettings):
     ldap_tls_verify: bool = True  # verify the domain controller certificate
     ldap_ca_file: str = ""  # PEM file with your internal CA (when it is not in the system store)
     ldap_employee_attr: str = "employeeID"  # attribute that holds the employee number (links to People)
+    ldap_id_attr: str = "employeeID"  # attribute with the STABLE organisation id: the account is matched on it, so a changed user name / e-mail never creates a second account
+    ldap_allow_unmapped: bool = False  # False: only users an administrator mapped (created) beforehand may sign in
     ldap_timeout: int = 10
 
     # Optional e-mail notifications.

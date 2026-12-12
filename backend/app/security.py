@@ -4,7 +4,7 @@
 * API keys (``X-API-Key``) for integrations, stored hashed, with a role (read-only by default).
 * Optional SSO: validate OIDC access tokens (Microsoft Entra ID etc.) when
   ``JPMS_OIDC_ISSUER`` is set — requires ``PyJWT[crypto]``.
-* Roles are ordered: employee < manager < hr < oa (OA specialist) < admin. Enforced server-side.
+* Roles are ordered: employee < manager < hrbp (HR business partner) < hr < oa (OA specialist) < admin. Enforced server-side.
   The final approval of a profile is reserved for one role (default "oa"), see services/workflow.py.
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ from . import models
 from .config import settings
 from .database import SessionLocal, get_db
 
-ROLE_RANK = {"employee": 0, "manager": 1, "hr": 2, "oa": 3, "admin": 4}
+ROLE_RANK = {"employee": 0, "manager": 1, "hrbp": 2, "hr": 3, "oa": 4, "admin": 5}
 ROLES = list(ROLE_RANK)
 PBKDF2_ITERATIONS = 240_000
 

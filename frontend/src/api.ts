@@ -124,8 +124,8 @@ export async function download(path: string, query?: Query, fallbackName = "down
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-export const rank: Record<string, number> = { employee: 0, manager: 1, hr: 2, oa: 3, admin: 4 };
-export const ROLE_LABEL: Record<string, string> = { employee: "Employee", manager: "Manager", hr: "HR", oa: "OA specialist", admin: "Administrator" };
+export const rank: Record<string, number> = { employee: 0, manager: 1, hrbp: 2, hr: 3, oa: 4, admin: 5 };
+export const ROLE_LABEL: Record<string, string> = { employee: "Employee", manager: "Manager", hrbp: "HR business partner", hr: "HR", oa: "OA specialist", admin: "Administrator" };
 export const roleLabel = (role: string | undefined) => ROLE_LABEL[role ?? ""] ?? role ?? "";
 export const atLeast = (role: string | undefined, min: string) => (rank[role ?? ""] ?? -1) >= rank[min];
 

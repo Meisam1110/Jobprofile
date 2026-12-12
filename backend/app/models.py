@@ -305,6 +305,11 @@ class ProfileVersion(Base):
     change_note: Mapped[str] = mapped_column(Text, default="")
     changed_by: Mapped[str] = mapped_column(String(128), default="system")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # A published version is immutable and is what employees see. "Current" = the newest published version whose
+    # effective_date has arrived; a newer one waiting for its date does not replace it early.
+    is_published: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    effective_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    published_by: Mapped[str] = mapped_column(String(128), default="")
     profile = relationship("JobProfile", back_populates="versions")
     __table_args__ = (UniqueConstraint("profile_id", "version_no", name="uq_profile_version"),)
 
@@ -418,6 +423,7 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(32), default="employee")  # employee|manager|hr|oa|admin
     password_hash: Mapped[str] = mapped_column(String(255), default="")
     auth_source: Mapped[str] = mapped_column(String(16), default="local")  # local | ldap | oidc
+    external_id: Mapped[str] = mapped_column(String(128), default="", index=True)  # stable directory id (survives user-name / e-mail changes)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
@@ -519,4 +525,39 @@ class LoginFailure(Base):
     __tablename__ = "login_failures"
     id: Mapped[int] = mapped_column(primary_key=True)
     key: Mapped[str] = mapped_column(String(255), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class Assignment(Base):
+    """An employee holding a position for a period. Jobs, positions, employees and assignments are separate records:
+    one job (profile) can be tied to many positions, and an employee's visible profile comes from a valid assignment."""
+
+    __tablename__ = "assignments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
+    position_id: Mapped[int] = mapped_column(ForeignKey("positions.id"), index=True)
+    start_date: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    end_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    employee = relationship("Employee")
+    position = relationship("Position")
+
+
+class UserScope(Base):
+    """Org units a user covers (e.g. the units an HR business partner looks after); the whole sub-tree is included."""
+
+    __tablename__ = "user_scopes"
+    __table_args__ = (UniqueConstraint("user_id", "unit_id", name="uq_user_scope"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    unit_id: Mapped[int] = mapped_column(ForeignKey("org_units.id", ondelete="CASCADE"), index=True)
+
+
+class CaptchaUse(Base):
+    """Spent CAPTCHA challenges (a solved challenge works once)."""
+
+    __tablename__ = "captcha_uses"
+    nonce: Mapped[str] = mapped_column(String(64), primary_key=True)
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)

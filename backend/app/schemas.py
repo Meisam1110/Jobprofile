@@ -277,6 +277,7 @@ class WorkflowAction(BaseModel):
     action: str  # submit|approve|reject|archive|restore|comment|force_publish
     comment: str = ""
     password: str = ""  # re-entered to digitally sign (required when publishing)
+    effective_date: datetime | None = None  # publishing: when the new version replaces the current one (default: now)
     expected_status: str = ""  # status the client saw; a different current status means someone else acted first (409)
 
 
@@ -350,6 +351,8 @@ class AIResponse(BaseModel):
 class LoginRequest(BaseModel):
     username: str
     password: str
+    captcha_id: str = ""
+    captcha_answer: str = ""
 
 
 class SetupRequest(BaseModel):
@@ -364,7 +367,9 @@ class UserCreate(BaseModel):
     full_name: str = ""
     email: str = ""
     role: str = "employee"
-    password: str
+    password: str = ""  # empty only for directory (Active Directory) accounts
+    auth_source: str = "local"  # local | ldap (an account mapped to a directory identity, signs in with the domain password)
+    external_id: str = ""  # stable directory id of a mapped account
     employee_id: int | None = None
 
 
@@ -375,6 +380,7 @@ class UserUpdate(BaseModel):
     is_active: bool | None = None
     password: str | None = None
     employee_id: int | None = None
+    external_id: str | None = None
 
 
 class UserOut(ORMModel):
@@ -384,6 +390,7 @@ class UserOut(ORMModel):
     email: str = ""
     role: str
     auth_source: str = "local"
+    external_id: str = ""
     is_active: bool
     employee_id: int | None = None
     created_at: datetime

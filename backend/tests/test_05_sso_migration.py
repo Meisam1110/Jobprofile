@@ -17,7 +17,7 @@ def test_migration_adds_missing_columns_and_keeps_data(client, users):
     added = migrate()
     assert {"employees.job_title", "job_profiles.is_template"} <= set(added)
     assert migrate() == []  # idempotent
-    row = client.get(f"/api/employees/{emp['id']}", headers=users["manager"]).json()
+    row = client.get(f"/api/employees/{emp['id']}", headers=users["hr"]).json()
     assert row["full_name"] == "Migrant" and row["job_title"] == ""  # row survived, new column has its default
     p = new_profile(client, users["hr"], "After Migration")
     assert p["is_template"] is False

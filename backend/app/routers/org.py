@@ -15,7 +15,7 @@ from .. import models
 from ..config import settings
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
-from ..services import talent
+from ..services import access, talent
 from ..services.importer import clean, norm_header, parse_date
 from ..services.versioning import audit
 
@@ -213,6 +213,9 @@ def list_employees(q: str = "", org_unit_id: int | None = None, profile_id: int 
                    page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=200),
                    db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("manager"))):
     query = db.query(models.Employee).options(joinedload(models.Employee.org_unit), joinedload(models.Employee.profile), joinedload(models.Employee.manager))
+    allowed = access.scope_employee_ids(db, user)  # managers: their reporting tree; HR business partners: their units; HR+: everyone
+    if allowed is not None:
+        query = query.filter(models.Employee.id.in_(allowed or [-1]))
     if q:
         like = _like(q)
         query = query.filter(or_(models.Employee.full_name.ilike(like, escape="\\"), models.Employee.employee_no.ilike(like, escape="\\"), models.Employee.job_title.ilike(like, escape="\\")))
@@ -267,7 +270,8 @@ def create_employee(payload: dict = Body(...), db: Session = Depends(get_db), us
 @router.get("/employees/{employee_id}")
 def get_employee(employee_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("manager"))):
     emp = db.get(models.Employee, employee_id)
-    if not emp:
+    allowed = access.scope_employee_ids(db, user)
+    if not emp or (allowed is not None and emp.id not in allowed):
         raise HTTPException(404, "Employee not found")
     out = employee_out(emp)
     out["gap_current"] = talent.gap_analysis(emp, emp.profile) if emp.profile else None
@@ -301,7 +305,10 @@ def deactivate_employee(employee_id: int, db: Session = Depends(get_db), user: C
 @router.get("/employees/{employee_id}/gap")
 def employee_gap(employee_id: int, profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("manager"))):
     emp, profile = db.get(models.Employee, employee_id), db.get(models.JobProfile, profile_id)
-    if not emp or not profile:
+    allowed = access.scope_employee_ids(db, user)
+    if not emp or not profile or (allowed is not None and emp.id not in allowed):
+        raise HTTPException(404, "Employee or profile not found")
+    if not access.can_view_working(db, user, profile) and access.can_view_published(db, user, profile_id) is None:
         raise HTTPException(404, "Employee or profile not found")
     return talent.gap_analysis(emp, profile)
 
@@ -377,6 +384,12 @@ def position_out(p: models.Position) -> dict:
 def list_positions(q: str = "", vacant: bool | None = None, no_profile: bool = False, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=200),
                    db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("manager"))):
     query = db.query(models.Position).options(joinedload(models.Position.profile), joinedload(models.Position.org_unit), joinedload(models.Position.incumbent))
+    if not access.is_privileged(user):
+        emp_ids = access.scope_employee_ids(db, user) or []
+        pos_ids = {a.position_id for a in access.valid_assignments(db, emp_ids)} | {r[0] for r in db.query(models.Position.id).filter(models.Position.incumbent_id.in_(emp_ids or [-1])).all()}
+        units = access.covered_units(db, user)
+        cond = models.Position.id.in_(pos_ids or {-1})
+        query = query.filter(or_(cond, models.Position.org_unit_id.in_(units)) if units else cond)
     if q:
         like = _like(q)
         query = query.filter(or_(models.Position.position_code.ilike(like, escape="\\"), models.Position.title.ilike(like, escape="\\")))
@@ -465,6 +478,8 @@ async def import_positions(file: UploadFile = File(...), db: Session = Depends(g
             pos.org_unit_id = unit.id
         emp = db.query(models.Employee).filter_by(employee_no=clean(rec.get("incumbent"))).first() if clean(rec.get("incumbent")) else None
         if emp:
+            db.flush()
+            ensure_assignment(db, emp, pos, user.username)
             pos.incumbent_id, pos.is_vacant = emp.id, False
         elif clean(rec.get("vacant")):
             pos.is_vacant = clean(rec.get("vacant")).lower() in ("1", "true", "yes", "y", "vacant")
@@ -477,7 +492,7 @@ async def import_positions(file: UploadFile = File(...), db: Session = Depends(g
 
 # ------------------------------------------------------- succession & talent
 @router.get("/profiles/{profile_id}/succession")
-def get_succession(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("manager"))):
+def get_succession(profile_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hrbp"))):
     profile = db.get(models.JobProfile, profile_id)
     if not profile:
         raise HTTPException(404, "Job profile not found")
@@ -520,7 +535,7 @@ def remove_successor(entry_id: int, db: Session = Depends(get_db), user: Current
 
 
 @router.get("/profiles/{profile_id}/matches")
-def profile_matches(profile_id: int, top: int = Query(20, le=100), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("manager"))):
+def profile_matches(profile_id: int, top: int = Query(20, le=100), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hrbp"))):
     """Which employees match this profile best ('What employees match this profile?')."""
     profile = db.get(models.JobProfile, profile_id)
     if not profile:
@@ -594,3 +609,166 @@ def set_my_skills(payload: dict = Body(...), db: Session = Depends(get_db), user
                   for s in payload.get("skills", []) if str(s.get("name", "")).strip()]
     db.commit()
     return {"skills": emp.skills}
+
+
+# ------------------------------------------------------------- assignments
+def assignment_out(a: models.Assignment) -> dict:
+    return {"id": a.id, "employee_id": a.employee_id, "employee": a.employee.full_name if a.employee else "", "employee_no": a.employee.employee_no if a.employee else "",
+            "position_id": a.position_id, "position_code": a.position.position_code if a.position else "", "position_title": a.position.title if a.position else "",
+            "profile_id": a.position.profile_id if a.position else None, "start_date": a.start_date, "end_date": a.end_date, "is_primary": a.is_primary,
+            "is_current": _is_current(a)}
+
+
+def _is_current(a: models.Assignment) -> bool:
+    now = models.utcnow()
+    return a.start_date <= now and (a.end_date is None or a.end_date >= now)
+
+
+def sync_employee(db: Session, employee_id: int) -> None:
+    """The employee's job link follows their primary valid assignment (cleared when they hold nothing)."""
+    emp = db.get(models.Employee, employee_id)
+    if emp is None:
+        return
+    current = [a for a in access.valid_assignments(db, [employee_id])]
+    current.sort(key=lambda a: (not a.is_primary, a.start_date))
+    emp.profile_id = next((a.position.profile_id for a in current if a.position and a.position.profile_id), None)
+
+
+def sync_position(db: Session, position_id: int) -> None:
+    """Keep the position's incumbent / vacancy flag and the employee's job link in step with the valid assignments."""
+    pos = db.get(models.Position, position_id)
+    if pos is None:
+        return
+    current = [a for a in access.valid_assignments(db, [r[0] for r in db.query(models.Assignment.employee_id).filter_by(position_id=position_id).all()]) if a.position_id == position_id]
+    current.sort(key=lambda a: (not a.is_primary, a.start_date))
+    pos.incumbent_id = current[0].employee_id if current else None
+    pos.is_vacant = not current
+    for emp_id in {r[0] for r in db.query(models.Assignment.employee_id).filter_by(position_id=position_id).all()}:
+        sync_employee(db, emp_id)
+
+
+def ensure_assignment(db: Session, emp: models.Employee, pos: models.Position, actor: str = "import") -> None:
+    """Create a current assignment for an employee imported as the holder of a position (idempotent)."""
+    if any(a.position_id == pos.id for a in access.valid_assignments(db, [emp.id])):
+        return
+    db.add(models.Assignment(employee_id=emp.id, position_id=pos.id, start_date=emp.hire_date or models.utcnow(), is_primary=True, created_by=actor))
+
+
+def _parse_dt(value, field: str):
+    if value in (None, ""):
+        return None
+    try:
+        return parse_date(value) or (_ for _ in ()).throw(ValueError())
+    except Exception:
+        raise HTTPException(422, f"{field} is not a valid date")
+
+
+@router.get("/assignments")
+def list_assignments(employee_id: int | None = None, position_id: int | None = None, current_only: bool = False, db: Session = Depends(get_db),
+                     user: CurrentUser = Depends(require_role("manager"))):
+    query = db.query(models.Assignment).options(joinedload(models.Assignment.employee), joinedload(models.Assignment.position))
+    allowed = access.scope_employee_ids(db, user)
+    if allowed is not None:
+        query = query.filter(models.Assignment.employee_id.in_(allowed or [-1]))
+    if employee_id:
+        query = query.filter(models.Assignment.employee_id == employee_id)
+    if position_id:
+        query = query.filter(models.Assignment.position_id == position_id)
+    rows = query.order_by(models.Assignment.start_date.desc()).limit(500).all()
+    out = []
+    for a in rows:
+        d = assignment_out(a)
+        d["is_current"] = _is_current(a)
+        if current_only and not d["is_current"]:
+            continue
+        out.append(d)
+    return out
+
+
+@router.post("/assignments", status_code=201)
+def create_assignment(payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    write_allowed(user)
+    emp, pos = db.get(models.Employee, payload.get("employee_id")), db.get(models.Position, payload.get("position_id"))
+    if not emp or not pos:
+        raise HTTPException(404, "Employee or position not found")
+    start = _parse_dt(payload.get("start_date"), "start_date") or models.utcnow()
+    end = _parse_dt(payload.get("end_date"), "end_date")
+    if end is not None and end < start:
+        raise HTTPException(422, "The end date is before the start date")
+    primary = bool(payload.get("is_primary", True))
+    for other in db.query(models.Assignment).filter_by(employee_id=emp.id).all():
+        overlaps = other.start_date <= (end or other.start_date.replace(year=9999)) and (other.end_date is None or other.end_date >= start)
+        if overlaps and other.position_id == pos.id:
+            raise HTTPException(409, "This employee already holds this position in that period")
+        if overlaps and primary and other.is_primary:
+            raise HTTPException(409, "The employee already has a primary assignment in that period; end it first or make this one secondary")
+    a = models.Assignment(employee_id=emp.id, position_id=pos.id, start_date=start, end_date=end, is_primary=primary, created_by=user.username)
+    db.add(a)
+    db.flush()
+    sync_position(db, pos.id)
+    audit(db, user.username, "create_assignment", "assignment", a.id, {"employee": emp.employee_no, "position": pos.position_code})
+    db.commit()
+    return assignment_out(a) | {"is_current": _is_current(a)}
+
+
+@router.put("/assignments/{assignment_id}")
+def update_assignment(assignment_id: int, payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    write_allowed(user)
+    a = db.get(models.Assignment, assignment_id)
+    if not a:
+        raise HTTPException(404, "Assignment not found")
+    if "start_date" in payload:
+        a.start_date = _parse_dt(payload["start_date"], "start_date") or a.start_date
+    if "end_date" in payload:
+        a.end_date = _parse_dt(payload["end_date"], "end_date")
+    if "is_primary" in payload:
+        a.is_primary = bool(payload["is_primary"])
+    if a.end_date is not None and a.end_date < a.start_date:
+        raise HTTPException(422, "The end date is before the start date")
+    db.flush()
+    sync_position(db, a.position_id)
+    audit(db, user.username, "update_assignment", "assignment", a.id, {k: str(v) for k, v in payload.items()})
+    db.commit()
+    return assignment_out(a) | {"is_current": _is_current(a)}
+
+
+@router.delete("/assignments/{assignment_id}", status_code=204)
+def delete_assignment(assignment_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    write_allowed(user)
+    a = db.get(models.Assignment, assignment_id)
+    if a:
+        pid = a.position_id
+        db.delete(a)
+        db.flush()
+        sync_position(db, pid)
+        audit(db, user.username, "delete_assignment", "assignment", assignment_id)
+        db.commit()
+
+
+# ---------------------------------------------------------- "my profile"
+@router.get("/me/profile")
+def my_profile(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """The published profile(s) of the signed-in person's valid assignment(s): the current published version only, read-only."""
+    from .profiles import published_view
+
+    if not user.employee_id:
+        return {"linked": False, "items": []}
+    items = []
+    seen: set[int] = set()
+    for a in access.valid_assignments(db, [user.employee_id]):
+        pos = a.position
+        profile = db.get(models.JobProfile, pos.profile_id) if pos and pos.profile_id else None
+        snap = access.current_published_version(db, profile.id) if profile else None
+        if profile:
+            seen.add(profile.id)
+        items.append({"assignment_id": a.id, "is_primary": a.is_primary, "start_date": a.start_date, "end_date": a.end_date,
+                      "position": {"code": pos.position_code, "title": pos.title}, "profile": published_view(db, profile, snap) if (profile and snap) else None,
+                      "note": "" if snap else ("no_profile" if not profile else "not_published")})
+    emp = db.get(models.Employee, user.employee_id)
+    if emp and emp.profile_id and emp.profile_id not in seen:  # legacy link without an assignment record
+        profile = db.get(models.JobProfile, emp.profile_id)
+        snap = access.current_published_version(db, emp.profile_id)
+        if profile and snap:
+            items.append({"assignment_id": None, "is_primary": True, "start_date": emp.hire_date, "end_date": None, "position": {"code": "", "title": emp.job_title},
+                          "profile": published_view(db, profile, snap), "note": "legacy_link"})
+    return {"linked": True, "items": items}

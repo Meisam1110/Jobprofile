@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from .. import models
 from ..database import get_db
-from ..security import get_current_user
+from ..security import CurrentUser, get_current_user
+from ..services import access
 from ..services.similarity import INDEX
 
 router = APIRouter(prefix="/api", tags=["search"], dependencies=[Depends(get_current_user)])
@@ -53,6 +54,41 @@ def parse_query(db: Session, q: str) -> tuple[str, dict]:
     return re.sub(r"\s+", " ", text).strip(), filters
 
 
+def _scoped_search(db: Session, visible: set[int], q: str, text: str, parsed: dict, limit: int, status: str, grade: str, division: str) -> dict:
+    """Search for people without draft access: matches the current PUBLISHED content only."""
+    needle = text.lower()
+    hits = []
+    for pid in visible:
+        prof = db.get(models.JobProfile, pid)
+        snap = access.current_published_version(db, pid) if prof and prof.is_active else None
+        if snap is None:
+            continue
+        d = snap.snapshot
+        if (status or parsed.get("status")) not in ("", "Published", None) or (grade or parsed.get("grade")) not in ("", None, d.get("grade_code")):
+            continue
+        if (division or parsed.get("division")) not in ("", None, d.get("division")):
+            continue
+        score, match = 1, "filter"
+        if needle:
+            title, code = d.get("job_title", "").lower(), (d.get("job_code") or "").lower()
+            blob = " ".join(str(d.get(f, "")) for f in TEXT_COLUMNS).lower()
+            names = " ".join([c["name"] for c in d.get("competencies", [])] + [s["name"] for s in d.get("skills", [])]).lower()
+            if needle in title:
+                score, match = 3, "title"
+            elif needle == code:
+                score, match = 2, "code"
+            elif needle in blob:
+                score, match = 1, "text"
+            elif needle in names:
+                score, match = 1, "competency"
+            else:
+                continue
+        hits.append({"id": pid, "job_title": d.get("job_title", ""), "job_code": d.get("job_code", ""), "location": d.get("location", ""), "status": "Published",
+                     "grade": d.get("grade_code") or "", "division": d.get("division") or "", "match": match, "score": score})
+    hits.sort(key=lambda h: (-h["score"], h["job_title"]))
+    return {"query": q, "text": text, "parsed": parsed, "results": hits[:limit]}
+
+
 @router.get("/search")
 def search(
     q: str = Query(..., min_length=1),
@@ -63,12 +99,16 @@ def search(
     division: str = "",
     include_archived: bool = False,
     db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
 ):
     text, parsed = parse_query(db, q)
     status = status or parsed.get("status", "")
     grade = grade or parsed.get("grade", "")
     division = division or parsed.get("division", "")
 
+    visible = access.visible_profile_ids(db, user)  # None = everything; otherwise published profiles inside the user's scope
+    if visible is not None:
+        return _scoped_search(db, visible, q, text, parsed, limit, status, grade, division)
     base = db.query(models.JobProfile).options(joinedload(models.JobProfile.grade), joinedload(models.JobProfile.division))
     if not include_archived:
         base = base.filter(models.JobProfile.is_active.is_(True))
@@ -114,13 +154,23 @@ def search(
 
 
 @router.get("/search/autocomplete")
-def autocomplete(q: str = Query(..., min_length=1), db: Session = Depends(get_db)):
+def autocomplete(q: str = Query(..., min_length=1), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     like = _like(q)
+    visible = access.visible_profile_ids(db, user)
     rows = (
         db.query(models.JobProfile)
         .options(joinedload(models.JobProfile.grade))
         .filter(models.JobProfile.is_active.is_(True),
                 or_(models.JobProfile.job_title.ilike(like, escape="\\"), models.JobProfile.job_code.ilike(like, escape="\\")))
-        .order_by(models.JobProfile.job_title).limit(10).all()
+        .order_by(models.JobProfile.job_title).limit(60 if visible is not None else 10).all()
     )
+    if visible is not None:  # match on the published title / code, not on the working copy
+        needle = q.lower()
+        out = []
+        for pid in sorted(visible):
+            snap = access.current_published_version(db, pid)
+            d = snap.snapshot if snap else None
+            if d and (needle in d.get("job_title", "").lower() or needle in (d.get("job_code") or "").lower()):
+                out.append({"id": pid, "job_title": d.get("job_title", ""), "job_code": d.get("job_code", ""), "grade": d.get("grade_code") or ""})
+        return sorted(out, key=lambda x: x["job_title"])[:10]
     return [{"id": p.id, "job_title": p.job_title, "job_code": p.job_code, "grade": p.grade.code if p.grade else ""} for p in rows]

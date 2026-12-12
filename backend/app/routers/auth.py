@@ -5,7 +5,7 @@ import json
 import logging
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -28,7 +28,7 @@ from ..security import (
     verify_password,
 )
 from ..services import ai as ai_service
-from ..services import ldapauth
+from ..services import captcha, ldapauth
 from ..services.settingsvc import get_setting
 from ..services.versioning import audit
 
@@ -44,8 +44,15 @@ def status(db: Session = Depends(get_db)):
         "org_name": get_setting(db, "branding").get("org_name", ""),
         "sso_enabled": bool(settings.oidc_issuer),
         "ldap_enabled": ldapauth.enabled(),
+        "captcha_enabled": settings.captcha_enabled,
         "ai_configured": ai_service.anthropic_available(),
     }
+
+
+@router.get("/auth/captcha")
+def get_captcha():
+    """A fresh CAPTCHA challenge (image + signed id) for the sign-in form."""
+    return captcha.new_challenge()
 
 
 @router.post("/auth/setup", response_model=schemas.LoginResponse, status_code=201)
@@ -65,10 +72,21 @@ def first_run_setup(payload: schemas.SetupRequest, db: Session = Depends(get_db)
 
 
 def _provision_directory_user(db: Session, found: "ldapauth.DirectoryUser") -> models.User | None:
-    """Create or refresh the local record of a user who just authenticated against the directory."""
-    existing = db.query(models.User).filter(func.lower(models.User.username) == found.username.lower()).first()
+    """Match the directory identity to a local account, or create one when unmapped users are allowed.
+
+    The account is matched on the STABLE directory id first (so a renamed user / changed e-mail keeps their account and
+    never gets a second one), then on the user name. Unknown users are refused unless JPMS_LDAP_ALLOW_UNMAPPED is on."""
+    log = logging.getLogger("jpms.ldap")
+    existing = None
+    if found.external_id:
+        existing = db.query(models.User).filter(models.User.external_id == found.external_id, models.User.auth_source == "ldap").first()
+    if existing is None:
+        existing = db.query(models.User).filter(func.lower(models.User.username) == found.username.lower()).first()
     if existing is not None and existing.auth_source != "ldap":
-        logging.getLogger("jpms.ldap").warning("Directory user %s matches a local account; refusing (local accounts use local passwords)", found.username)
+        log.warning("Directory user %s matches a local account; refusing (local accounts use local passwords)", found.username)
+        return None
+    if existing is None and not settings.ldap_allow_unmapped:
+        log.warning("Directory user %s is not mapped to an account and JPMS_LDAP_ALLOW_UNMAPPED is off", found.username)
         return None
     employee = None
     if found.employee_no:
@@ -77,11 +95,20 @@ def _provision_directory_user(db: Session, found: "ldapauth.DirectoryUser") -> m
         employee = db.query(models.Employee).filter(func.lower(models.Employee.email) == found.email.lower()).first()
     group_driven = bool(json.loads(settings.ldap_group_map or "{}"))
     if existing is None:
-        existing = models.User(username=found.username, full_name=found.full_name, email=found.email, role=found.role,
-                               password_hash="", auth_source="ldap", is_active=True, employee_id=employee.id if employee else None)
+        existing = models.User(username=found.username, full_name=found.full_name, email=found.email, role=found.role, password_hash="", auth_source="ldap",
+                               external_id=found.external_id, is_active=True, employee_id=employee.id if employee else None)
         db.add(existing)
         audit(db, found.username, "ldap_user_created", "user", found.username, {"role": found.role})
     else:
+        if existing.username.lower() != found.username.lower():  # renamed in the directory
+            clash = db.query(models.User).filter(func.lower(models.User.username) == found.username.lower(), models.User.id != existing.id).first()
+            if clash is not None:
+                log.warning("Directory user %s was renamed to a name that is already taken", found.username)
+                return None
+            audit(db, found.username, "ldap_user_renamed", "user", existing.id, {"from": existing.username, "to": found.username})
+            existing.username = found.username
+        if found.external_id and not existing.external_id:
+            existing.external_id = found.external_id
         existing.full_name = found.full_name or existing.full_name
         existing.email = found.email or existing.email
         if group_driven and existing.role != found.role:  # the directory is the source of truth for roles
@@ -96,6 +123,9 @@ def _provision_directory_user(db: Session, found: "ldapauth.DirectoryUser") -> m
 def login(payload: schemas.LoginRequest, request: Request, db: Session = Depends(get_db)):
     key = f"{payload.username.lower()}|{request.client.host if request.client else ''}"
     check_login_allowed(db, key)
+    if settings.captcha_enabled and not captcha.verify(db, payload.captcha_id, payload.captcha_answer):
+        record_login_failure(db, key)
+        raise HTTPException(400, {"code": "captcha_invalid", "message": "The security code is wrong or expired. Try the new one."})
     user = db.query(models.User).filter(models.User.username == payload.username).first()
     authenticated = None
     if user is not None and user.password_hash:  # local account (e.g. the break-glass administrator)
@@ -170,15 +200,23 @@ def list_users(db: Session = Depends(get_db), user: CurrentUser = Depends(requir
 def create_user(payload: schemas.UserCreate, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
     if payload.role not in ROLES:
         raise HTTPException(422, f"Role must be one of {', '.join(ROLES)}")
+    if payload.auth_source not in ("local", "ldap"):
+        raise HTTPException(422, "auth_source must be 'local' or 'ldap'")
     if db.query(models.User).filter(models.User.username == payload.username).first():
         raise HTTPException(409, "That username already exists")
-    error = validate_password_strength(payload.password)
-    if error:
-        raise HTTPException(422, error)
-    new = models.User(username=payload.username, full_name=payload.full_name or payload.username, email=payload.email,
-                      role=payload.role, password_hash=hash_password(payload.password), employee_id=payload.employee_id)
+    if payload.auth_source == "ldap":  # a mapped directory account: no local password, signs in with the domain password
+        if payload.external_id and db.query(models.User).filter(models.User.external_id == payload.external_id).first():
+            raise HTTPException(409, "That directory identity is already mapped to an account")
+        password_hash = ""
+    else:
+        error = validate_password_strength(payload.password)
+        if error:
+            raise HTTPException(422, error)
+        password_hash = hash_password(payload.password)
+    new = models.User(username=payload.username, full_name=payload.full_name or payload.username, email=payload.email, role=payload.role,
+                      password_hash=password_hash, auth_source=payload.auth_source, external_id=payload.external_id.strip(), employee_id=payload.employee_id, is_active=True)
     db.add(new)
-    audit(db, user.username, "create_user", "user", payload.username, {"role": payload.role})
+    audit(db, user.username, "create_user", "user", payload.username, {"role": payload.role, "auth_source": payload.auth_source})
     db.commit()
     return new
 
@@ -196,7 +234,7 @@ def update_user(user_id: int, payload: schemas.UserUpdate, db: Session = Depends
         if data["role"] not in ROLES:
             raise HTTPException(422, f"Role must be one of {', '.join(ROLES)}")
         row.role = data["role"]
-    for field in ("full_name", "email", "is_active", "employee_id"):
+    for field in ("full_name", "email", "is_active", "employee_id", "external_id"):
         if field in data:
             setattr(row, field, data[field])
     if data.get("password"):
@@ -208,6 +246,30 @@ def update_user(user_id: int, payload: schemas.UserUpdate, db: Session = Depends
     audit(db, user.username, "update_user", "user", row.id, {k: v for k, v in data.items() if k != "password"})
     db.commit()
     return row
+
+
+@router.get("/users/{user_id}/scope")
+def get_user_scope(user_id: int, db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("hr"))):
+    """Org units (with their sub-trees) a user covers, e.g. the units of an HR business partner."""
+    rows = db.query(models.OrgUnit).join(models.UserScope, models.UserScope.unit_id == models.OrgUnit.id).filter(models.UserScope.user_id == user_id).all()
+    return {"unit_ids": [u.id for u in rows], "units": [{"id": u.id, "name": u.name, "unit_type": u.unit_type} for u in rows]}
+
+
+@router.put("/users/{user_id}/scope")
+def set_user_scope(user_id: int, payload: dict = Body(...), db: Session = Depends(get_db), user: CurrentUser = Depends(require_role("admin"))):
+    row = db.get(models.User, user_id)
+    if not row:
+        raise HTTPException(404, "User not found")
+    ids = sorted({int(i) for i in payload.get("unit_ids", [])})
+    found = {u.id for u in db.query(models.OrgUnit.id).filter(models.OrgUnit.id.in_(ids or [-1])).all()}
+    if set(ids) - found:
+        raise HTTPException(422, "Unknown org unit in the list")
+    db.query(models.UserScope).filter_by(user_id=user_id).delete()
+    for uid in ids:
+        db.add(models.UserScope(user_id=user_id, unit_id=uid))
+    audit(db, user.username, "set_user_scope", "user", user_id, {"unit_ids": ids})
+    db.commit()
+    return {"unit_ids": ids}
 
 
 # ---------------------------------------------------------------- API keys

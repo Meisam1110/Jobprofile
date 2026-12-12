@@ -36,6 +36,7 @@ class DirectoryUser:
     full_name: str = ""
     email: str = ""
     employee_no: str = ""
+    external_id: str = ""
     groups: list[str] = field(default_factory=list)
     role: str = "employee"
 
@@ -166,7 +167,7 @@ def authenticate(username: str, password: str) -> DirectoryUser | None:
     ldap3 = _ldap3()
     from ldap3.utils.conv import escape_filter_chars
 
-    attrs = ["distinguishedName", "displayName", "cn", "mail", "memberOf", "sAMAccountName", "userPrincipalName", settings.ldap_employee_attr]
+    attrs = list(dict.fromkeys(["distinguishedName", "displayName", "cn", "mail", "memberOf", "sAMAccountName", "userPrincipalName", settings.ldap_employee_attr, settings.ldap_id_attr]))
     bare = username.split("\\", 1)[-1].split("@", 1)[0]
     search_filter = settings.ldap_user_filter.replace("{username}", escape_filter_chars(username)).replace("{bare}", escape_filter_chars(bare))
     base = settings.ldap_base_dn
@@ -215,7 +216,7 @@ def authenticate(username: str, password: str) -> DirectoryUser | None:
             return None
         login = attr("sAMAccountName") or bare
         return DirectoryUser(username=login, full_name=attr("displayName") or attr("cn") or login, email=attr("mail"),
-                             employee_no=attr(settings.ldap_employee_attr), groups=groups, role=role)
+                             employee_no=attr(settings.ldap_employee_attr), external_id=attr(settings.ldap_id_attr) or "", groups=groups, role=role)
     finally:
         for c in conns:
             try:

@@ -13,6 +13,7 @@ from .. import models
 from ..config import settings
 from ..database import get_db
 from ..security import CurrentUser, get_current_user, require_role, write_allowed
+from ..services import access
 from ..services import ai as ai_service
 from ..services import docimport, exporter
 from ..services import importer
@@ -55,8 +56,15 @@ def _title_for_file(profile: models.JobProfile) -> str:
 
 # ----------------------------------------------------------- single profile
 @router.get("/profiles/{profile_id}/export")
-def export_profile(profile_id: int, fmt: str = Query("pdf", pattern="^(pdf|docx|json|pptx)$"), lang: str | None = None, db: Session = Depends(get_db)):
+def export_profile(profile_id: int, fmt: str = Query("pdf", pattern="^(pdf|docx|json|pptx)$"), lang: str | None = None, db: Session = Depends(get_db),
+                   user: CurrentUser = Depends(get_current_user)):
     profile = load_profile(db, profile_id)
+    if not access.can_view_working(db, user, profile):
+        # people without draft access may only export a profile whose working copy IS the current published version
+        if access.can_view_published(db, user, profile_id) is None:
+            raise HTTPException(404, "Job profile not found")
+        if profile.status != "Published":
+            raise HTTPException(409, "A newer version is being prepared; the export of the current published version is not available yet")
     name = _title_for_file(profile)
     if fmt == "pdf":
         return download(exporter.to_pdf(profile, lang), f"{name}.pdf", "pdf")
@@ -68,7 +76,7 @@ def export_profile(profile_id: int, fmt: str = Query("pdf", pattern="^(pdf|docx|
 
 
 # ------------------------------------------------------------- bulk export
-def _filtered(db: Session, status: str, division: str, template: bool | None, limit: int):
+def _filtered(db: Session, status: str, division: str, template: bool | None, limit: int, user: CurrentUser | None = None):
     query = db.query(models.JobProfile).options(
         selectinload(models.JobProfile.profile_competencies).joinedload(models.ProfileCompetency.competency),
         selectinload(models.JobProfile.responsibilities), selectinload(models.JobProfile.kpis),
@@ -82,23 +90,26 @@ def _filtered(db: Session, status: str, division: str, template: bool | None, li
     if division:
         unit = db.query(models.OrgUnit).filter_by(name=division, unit_type="division").first()
         query = query.filter(models.JobProfile.division_id == (unit.id if unit else -1))
+    if user is not None and not access.is_privileged(user):  # bulk exports only contain what the user may see: published profiles in scope
+        ids = access.visible_profile_ids(db, user) or {-1}
+        query = query.filter(models.JobProfile.id.in_(ids), models.JobProfile.status == "Published")
     return query.order_by(models.JobProfile.job_title).limit(limit).all()
 
 
 @router.get("/export/excel")
-def export_excel(status: str = "", division: str = "", template: bool | None = None, limit: int = Query(5000, le=50000), db: Session = Depends(get_db)):
-    return download(exporter.profiles_to_xlsx(_filtered(db, status, division, template, limit)), "job_profiles.xlsx", "xlsx")
+def export_excel(status: str = "", division: str = "", template: bool | None = None, limit: int = Query(5000, le=50000), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    return download(exporter.profiles_to_xlsx(_filtered(db, status, division, template, limit, user)), "job_profiles.xlsx", "xlsx")
 
 
 @router.get("/export/csv")
-def export_csv(status: str = "", division: str = "", template: bool | None = None, limit: int = Query(5000, le=50000), db: Session = Depends(get_db)):
-    return download(exporter.profiles_to_csv(_filtered(db, status, division, template, limit)), "job_profiles.csv", "csv")
+def export_csv(status: str = "", division: str = "", template: bool | None = None, limit: int = Query(5000, le=50000), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    return download(exporter.profiles_to_csv(_filtered(db, status, division, template, limit, user)), "job_profiles.csv", "csv")
 
 
 @router.get("/export/json")
-def export_json(status: str = "", division: str = "", template: bool | None = None, limit: int = Query(5000, le=50000), db: Session = Depends(get_db)):
+def export_json(status: str = "", division: str = "", template: bool | None = None, limit: int = Query(5000, le=50000), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Full-fidelity JSON of every profile (for Power BI, data lakes, backups of content)."""
-    items = [exporter.profile_to_dict(p) for p in _filtered(db, status, division, template, limit)]
+    items = [exporter.profile_to_dict(p) for p in _filtered(db, status, division, template, limit, user)]
     return download(json.dumps(items, indent=1, ensure_ascii=False, default=str).encode("utf-8"), "job_profiles.json", "json")
 
 

@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { atLeast, get, getSession, post, roleLabel, setSession } from "./api";
+import { LangSwitch, useI18n } from "./i18n";
 import Admin from "./pages/Admin";
 import Approvals from "./pages/Approvals";
 import Assistant from "./pages/Assistant";
@@ -9,6 +10,7 @@ import Compare from "./pages/Compare";
 import Dashboard from "./pages/Dashboard";
 import ImportExport from "./pages/ImportExport";
 import MyCareer from "./pages/MyCareer";
+import MyProfile from "./pages/MyProfile";
 import Org from "./pages/Org";
 import ProfileDetail from "./pages/ProfileDetail";
 import ProfileEdit from "./pages/ProfileEdit";
@@ -17,17 +19,18 @@ import Repository from "./pages/Repository";
 import { Notification, Session, Taxonomy, UserRecord } from "./types";
 import { AuthContext, ErrorBox, Loading, Modal, TaxonomyContext, ToastProvider, useAction, useDebounced, useToast } from "./ui";
 
-interface AuthStatus { initialized: boolean; app_name: string; org_name: string; sso_enabled: boolean; ldap_enabled?: boolean; ai_configured: boolean }
+interface AuthStatus { initialized: boolean; app_name: string; org_name: string; sso_enabled: boolean; ldap_enabled?: boolean; captcha_enabled?: boolean; ai_configured: boolean }
 
 const NAV: { to: string; label: string; icon: string; min: string }[] = [
-  { to: "/", label: "Dashboard", icon: "📊", min: "employee" },
+  { to: "/", label: "Dashboard", icon: "📊", min: "hrbp" },
+  { to: "/my-profile", label: "My job profile", icon: "📄", min: "employee" },
   { to: "/profiles", label: "Job Profiles", icon: "📁", min: "employee" },
   { to: "/approvals", label: "Approvals", icon: "✅", min: "manager" },
-  { to: "/compare", label: "Compare", icon: "⚖️", min: "employee" },
-  { to: "/org", label: "Organization", icon: "🏢", min: "employee" },
-  { to: "/reports", label: "Reports", icon: "📈", min: "manager" },
+  { to: "/compare", label: "Compare", icon: "⚖️", min: "hr" },
+  { to: "/org", label: "Organization", icon: "🏢", min: "manager" },
+  { to: "/reports", label: "Reports", icon: "📈", min: "hrbp" },
   { to: "/my-career", label: "My Career", icon: "🧭", min: "employee" },
-  { to: "/assistant", label: "AI Assistant", icon: "✨", min: "employee" },
+  { to: "/assistant", label: "AI Assistant", icon: "✨", min: "hr" },
   { to: "/import-export", label: "Import / Export", icon: "🔁", min: "hr" },
   { to: "/admin", label: "Administration", icon: "🛡️", min: "hr" },
 ];
@@ -58,7 +61,7 @@ export default function App() {
   if (!status) return <Loading text="Connecting…" />;
 
   const startSession = (s: Session) => { setSession(s); setSessionState(s); loadStatus(); };
-  if (!session) return <ToastProvider><AuthScreen initialized={status.initialized} ldap={!!status.ldap_enabled} orgName={status.org_name} appName={status.app_name} onSession={startSession} /></ToastProvider>;
+  if (!session) return <ToastProvider><AuthScreen initialized={status.initialized} ldap={!!status.ldap_enabled} captcha={!!status.captcha_enabled} orgName={status.org_name} appName={status.app_name} onSession={startSession} /></ToastProvider>;
 
   return (
     <ToastProvider>
@@ -69,6 +72,7 @@ export default function App() {
 
 function Authenticated({ session, status, onLogout, onUser, onStatus }: { session: Session; status: AuthStatus; onLogout: () => void; onUser: (u: UserRecord) => void; onStatus: () => void }) {
   const user = session.user;
+  const { t } = useI18n();
   const [tax, setTax] = useState<Taxonomy | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const loadTax = useCallback(() => { get<Taxonomy>("/api/taxonomy").then(setTax).catch(() => {}); }, []);
@@ -79,48 +83,49 @@ function Authenticated({ session, status, onLogout, onUser, onStatus }: { sessio
     <AuthContext.Provider value={{ user, logout: onLogout, refreshUser }}>
       <TaxonomyContext.Provider value={{ tax, reload: loadTax }}>
         <div className="flex min-h-screen">
-          <aside className="fixed inset-y-0 left-0 z-20 flex w-56 flex-col border-r border-black/10 bg-brand-ink text-white">
+          <aside className="fixed inset-y-0 z-20 flex w-56 flex-col border-black/10 bg-brand-ink text-white ltr:left-0 ltr:border-r rtl:right-0 rtl:border-l">
             <div className="flex items-center gap-2 px-4 py-4">
               <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand text-lg font-black text-brand-ink">JP</div>
               <div className="min-w-0">
-                <div className="truncate text-sm font-bold leading-tight">Job Profiles</div>
-                <div className="truncate text-[11px] text-white/60">{status.org_name || "Management System"}</div>
+                <div className="truncate text-sm font-bold leading-tight">{t("Job Profile Management")}</div>
+                <div className="truncate text-[11px] text-white/60">{status.org_name}</div>
               </div>
             </div>
             <nav className="mt-2 flex-1 space-y-0.5 overflow-y-auto px-2" aria-label="Main">
               {NAV.filter((n) => atLeast(user.role, n.min)).map((n) => (
                 <NavLink key={n.to} to={n.to} end={n.to === "/"} className={({ isActive }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${isActive ? "bg-brand font-semibold text-brand-ink" : "text-white/80 hover:bg-white/10"}`}>
-                  <span aria-hidden>{n.icon}</span>{n.label}
+                  <span aria-hidden>{n.icon}</span>{t(n.label)}
                 </NavLink>
               ))}
             </nav>
             <div className="border-t border-white/10 p-3 text-xs">
               <div className="truncate font-semibold">{user.full_name || user.username}</div>
-              <div className="text-white/60">{roleLabel(user.role)}</div>
+              <div className="text-white/60">{t(roleLabel(user.role))}</div>
               <div className="mt-2 flex gap-1.5">
-                <button className="flex-1 rounded-md bg-white/10 px-2 py-1 text-white/80 hover:bg-white/20" onClick={() => setShowPassword(true)}>Password</button>
-                <button className="flex-1 rounded-md bg-white/10 px-2 py-1 text-white/80 hover:bg-white/20" onClick={onLogout}>Sign out</button>
+                <button className="flex-1 rounded-md bg-white/10 px-2 py-1 text-white/80 hover:bg-white/20" onClick={() => setShowPassword(true)}>{t("Password")}</button>
+                <button className="flex-1 rounded-md bg-white/10 px-2 py-1 text-white/80 hover:bg-white/20" onClick={onLogout}>{t("Sign out")}</button>
               </div>
             </div>
           </aside>
-          <div className="ml-56 min-w-0 flex-1">
+          <div className="min-w-0 flex-1 ltr:ml-56 rtl:mr-56">
             <header className="no-print sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-black/10 bg-surface/95 px-6 py-2.5 backdrop-blur">
               <GlobalSearch />
-              <Bell />
+              <div className="flex items-center gap-2"><LangSwitch className="border border-black/10 bg-white text-ink-secondary hover:bg-plane" /><Bell /></div>
             </header>
             <main className="p-6">
               <Routes>
-                <Route path="/" element={<Dashboard />} />
+                <Route path="/" element={atLeast(user.role, "hrbp") ? <Dashboard /> : <Navigate to="/my-profile" />} />
+                <Route path="/my-profile" element={<MyProfile />} />
                 <Route path="/profiles" element={<Repository />} />
                 <Route path="/profiles/new" element={<ProfileEdit />} />
                 <Route path="/profiles/:id" element={<ProfileDetail />} />
                 <Route path="/profiles/:id/edit" element={<ProfileEdit />} />
                 <Route path="/approvals" element={atLeast(user.role, "manager") ? <Approvals /> : <Navigate to="/" />} />
-                <Route path="/compare" element={<Compare />} />
-                <Route path="/org" element={<Org />} />
-                <Route path="/reports" element={atLeast(user.role, "manager") ? <Reports /> : <Navigate to="/" />} />
+                <Route path="/compare" element={atLeast(user.role, "hr") ? <Compare /> : <Navigate to="/" />} />
+                <Route path="/org" element={atLeast(user.role, "manager") ? <Org /> : <Navigate to="/" />} />
+                <Route path="/reports" element={atLeast(user.role, "hrbp") ? <Reports /> : <Navigate to="/" />} />
                 <Route path="/my-career" element={<MyCareer />} />
-                <Route path="/assistant" element={<Assistant />} />
+                <Route path="/assistant" element={atLeast(user.role, "hr") ? <Assistant /> : <Navigate to="/" />} />
                 <Route path="/import-export" element={atLeast(user.role, "hr") ? <ImportExport /> : <Navigate to="/" />} />
                 <Route path="/admin" element={atLeast(user.role, "hr") ? <Admin onBranding={onStatus} /> : <Navigate to="/" />} />
                 <Route path="*" element={<Navigate to="/" />} />

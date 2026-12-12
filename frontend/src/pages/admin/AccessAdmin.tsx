@@ -6,6 +6,7 @@ import { Empty, ErrorBox, Field, Modal, Section, useAction, useAsync, useAuth } 
 const ROLE_HELP: Record<string, string> = {
   employee: "View profiles, own career & skills, suggest changes",
   manager: "+ review early workflow stages, see people, reports and talent insight",
+  hrbp: "+ sees the profiles, people and positions of the org units they cover (assigned by an administrator); reviews, does not author",
   hr: "+ create / edit / import profiles, manage org data, give the intermediate approvals",
   oa: "+ the FINAL approval: only the OA specialist publishes (and signs) profiles",
   admin: "+ users, API keys, workflow, taxonomy, backup and audit (cannot publish)",

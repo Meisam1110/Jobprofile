@@ -7,6 +7,7 @@ import { HistoryTab, LanguagesTab, RTL } from "../components/profile/HistoryTab"
 import { OverviewTab, RequirementsTab, WorkTab } from "../components/profile/ViewTabs";
 import { WorkflowTab } from "../components/profile/WorkflowTab";
 import { ProfileDetail as Detail, WorkflowEvent } from "../types";
+import { PublishedProfile, PublishedView } from "../components/profile/PublishedProfile";
 import { ErrorBox, Loading, Meta, StatusPill, Tabs, useAction, useAsync, useAuth } from "../ui";
 
 export default function ProfileDetail() {
@@ -27,8 +28,11 @@ export default function ProfileDetail() {
   type Tab = (typeof tabs)[number];
   const tab = (tabs.includes(params.get("tab") as Tab) ? params.get("tab") : "Overview") as Tab;
 
-  if (profile.loading && !p) return <Loading text="Loading profile…" />;
-  if (profile.error || !p) return <ErrorBox message={profile.error || "Profile not found"} />;
+  // people without draft access (employees, managers outside the review) get the current published version instead
+  const published = useAsync(() => (profile.error && /published version/i.test(profile.error) ? get<PublishedView>(`/api/profiles/${id}/published`) : Promise.resolve(null)), [id, profile.error]);
+  if (published.data) return <PublishedProfile view={published.data} />;
+  if ((profile.loading && !p) || published.loading) return <Loading text="Loading profile…" />;
+  if (profile.error || !p) return <ErrorBox message={published.error || profile.error || "Profile not found"} />;
 
   const overlay = viewLang ? translations.data?.find((t) => t.language === viewLang)?.fields ?? {} : {};
   const txt = (field: string) => overlay[field] || ((p as unknown as Record<string, string>)[field] ?? "");
